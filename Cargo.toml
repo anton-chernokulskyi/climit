@@ -19,7 +19,7 @@ path = "native/desktop.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:tauri", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
+desktop = ["dep:tauri-plugin-updater", "dep:objc2", "dep:objc2-app-kit", "dep:winreg", "dep:tauri", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
 
 [dependencies]
 anyhow = "1"
@@ -38,8 +38,16 @@ tauri-plugin-autostart = {version="2",optional=true}
 tauri-plugin-notification = {version="2",optional=true}
 tauri-plugin-single-instance = {version="2",optional=true}
 wait-timeout = "0.2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"], optional = true }
 [build-dependencies]
 tauri-build = { version="2", optional=true , features = [] }
 
 [profile.dev]
 debug = 0
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSAppearance", "NSStatusItem", "NSStatusBarButton", "NSView", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSColor", "NSImage", "objc2-quartz-core"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = { version = "0.56", optional = true }

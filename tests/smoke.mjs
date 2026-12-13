@@ -1,6 +1,6 @@
 import { symlinkSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { spawnSync, execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 const root = mkdtempSync(join(tmpdir(), "climit-"));
@@ -26,18 +26,21 @@ try {
         at: t,
         api_at: t,
         seven_day: { used_percentage: p, resets_at: t + 200000 },
-        five_hour: { used_percentage: p - 14, resets_at: t + 3600 },
+        five_hour: p===55?undefined:{ used_percentage: p - 14, resets_at: t + 3600 },
         source: "demo",
       }),
     );
   }
+  const cache = join(env.CLAUDE_CONFIG_DIR, "usage-guard");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache,"refresh.json"),JSON.stringify({checked:t}));
   const agy=join(env.CLIMIT_GEMINI_HOME,"climit");
   mkdirSync(agy,{recursive:true});
   writeFileSync(join(agy,"refresh.json"),JSON.stringify({checked:t}));
   writeFileSync(join(agy,"usage.json"),JSON.stringify({groups:["gemini","3p"].map(id=>({id,name:id,at:t,seven_day:{used_percentage:12,resets_at:t+200000}}))}));
-  const cli = join(dirname(process.argv[2]), process.platform === "win32" ? "climit.exe" : "climit");
+  const cli = resolve(dirname(process.argv[2]), process.platform === "win32" ? "climit.exe" : "climit");
   const run = (...args) => execFileSync(cli, args, { env, encoding: "utf8", timeout: 10000 });
-  assert.equal(run("version").trim(), "climit 1.0.0");
+  assert.equal(run("version").trim(), "climit " + readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim());
   if (process.platform === "win32") {
     const repo = join(root, "checkout");
     mkdirSync(join(repo, ".git"), { recursive: true });
@@ -48,6 +51,14 @@ try {
     assert.deepEqual(readdirSync(repo), [".git"]);
     rmSync(join(env.CLIMIT_GEMINI_HOME, "config"), { recursive: true });
   }
+  const folder = join(root, "empty parent", "example project");
+  mkdirSync(folder,{recursive:true});
+  env.CLIMIT_SMOKE_FOLDER = folder;
+  const fixture = (args, input) => execFileSync(cli, args, {cwd:folder,env,input,encoding:"utf8",timeout:10000});
+  fixture(["codex","handoff"]);
+  const [{id}] = JSON.parse(fixture(["handoff","list"]));
+  fixture(["handoff","save",id], "Saved fixture summary");
+  fixture(["claude","checkpoint"]);
   const hooks = join(env.CODEX_HOME, "hooks.json");
   const foreign = { hooks: { PreToolUse: [{ hooks: [{ command: "foreign" }] }] } };
   writeFileSync(hooks, JSON.stringify(foreign));
@@ -73,6 +84,7 @@ try {
     if (damaged) writeFileSync(join(env.CODEX_HOME, "config.toml"), 'broken = "FIXTURE_PRIVATE" extra');
     if (damaged) writeFileSync(hooks, damaged);
     const args = ["--smoke-test"];
+    if (env.CLIMIT_EXPECT_CHANNEL) args.push("--expect-channel="+env.CLIMIT_EXPECT_CHANNEL);
     if (unavailable) args.push("--expect-source-error");
     if (damaged) args.push("--expect-hook-error");
     const output = spawnSync(process.argv[2], args, {

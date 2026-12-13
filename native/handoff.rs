@@ -77,7 +77,7 @@ struct Store {
     options: V,
 }
 impl Store {
-    fn open(project: PathBuf) -> Result<Self> {
+    fn location() -> Result<(PathBuf, V)> {
         let base = home()?;
         safe_dir(&base)?;
         let config = base.join("config.json");
@@ -87,6 +87,11 @@ impl Store {
             Some(path) => absolute(path)?,
             None => base.join("handoffs"),
         };
+        safe_dir(&output)?;
+        Ok((output, options))
+    }
+    fn open(project: PathBuf) -> Result<Self> {
+        let (output, options) = Self::location()?;
         let root = output.join(hash(json!(project)));
         safe_dir(&root)?;
         Ok(Self {
@@ -96,10 +101,7 @@ impl Store {
         })
     }
     fn record(&self, id: &str) -> Result<PathBuf> {
-        ensure!(
-            id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "Invalid handoff ID"
-        );
+        ensure!(valid_key(id), "Invalid handoff ID");
         let path = self.root.join(id);
         safe_dir(&path)?;
         no_link(&path.join("snapshot.json"))?;
@@ -206,28 +208,9 @@ impl Store {
         Ok(())
     }
     fn listing(&self) -> Result<Vec<V>> {
-        let mut records = vec![];
-        if self.root.is_dir() {
-            for f in fs::read_dir(&self.root)?.flatten() {
-                if !f.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let path = f.path().join("snapshot.json");
-                if no_link(&path).is_err() || !path.is_file() {
-                    continue;
-                }
-                if let Ok(mut item) = read(&path) {
-                    if !item.is_object() {
-                        continue;
-                    }
-                    item["ready"] = json!(
-                        Self::summary(&f.path().join("summary.md")).is_ok_and(|v| v.is_some())
-                    );
-                    records.push(item)
-                }
-            }
-        }
-        records.sort_by_key(|r| std::cmp::Reverse(r["created_at"].as_i64()));
+        let mut records = Vec::new();
+        collect(&self.root, &mut records, false)?;
+        sort_records(&mut records);
         Ok(records)
     }
     fn summary(path: &Path) -> Result<Option<String>> {
@@ -272,6 +255,15 @@ pub fn cli(provider: Option<&str>, cmd: &str, arg: &str, id: Option<&str>) -> Re
             )
         }
         _ => (),
+    }
+    if arg == "list" && id.is_some() {
+        ensure!(id == Some("--all"), "Use handoff list [--all]");
+        let mut rows = journal()?;
+        if let Some(name) = provider {
+            rows.retain(|row| row["product"] == name);
+        }
+        println!("{}", json!(rows));
+        return Ok(());
     }
     let store = Store::open(project(&V::Null)?)?;
     match arg {
@@ -510,4 +502,136 @@ pub(crate) fn observe(
         }
     }
     Ok(delivery)
+}
+
+fn sort_records(rows: &mut [V]) {
+    rows.sort_unstable_by(|a, b| {
+        b["created_at"]
+            .as_i64()
+            .cmp(&a["created_at"].as_i64())
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+}
+
+fn valid_key(key: &str) -> bool {
+    key.len() == 24 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+// A project may no longer be on disk. Verify the stored path against the
+// directory key without opening that project or following paths in a record.
+fn snapshot(dir: &Path) -> Result<V> {
+    let path = dir.join("snapshot.json");
+    no_link(&path)?;
+    ensure!(path.is_file(), "Missing snapshot");
+    let mut bytes = Vec::new();
+    const MAX_SNAPSHOT: u64 = 2 * 1024 * 1024;
+    fs::File::open(path)?
+        .take(MAX_SNAPSHOT + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_SNAPSHOT, "Snapshot too large");
+    let item: V = serde_json::from_slice(&bytes)?;
+    let project = item["project"].as_str().context("Missing project")?;
+    ensure!(
+        Path::new(project).is_absolute()
+            && dir.file_name().and_then(|v| v.to_str()) == item["id"].as_str()
+            && dir
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|v| v.to_str())
+                == Some(hash(json!(project)).as_str()),
+        "Record does not match this worktree"
+    );
+    Ok(item)
+}
+
+fn collect(root: &Path, rows: &mut Vec<V>, compact: bool) -> Result<()> {
+    safe_dir(root)?;
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(root)?.flatten() {
+        if !entry.file_name().to_str().is_some_and(valid_key)
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        if no_link(&dir).is_err() {
+            continue;
+        }
+        let Ok(mut item) = snapshot(&dir) else {
+            continue;
+        };
+        if compact {
+            item.as_object_mut().unwrap().retain(|k, v| {
+                (v.is_string()
+                    || v.is_null()
+                    || (k == "created_at" && v.is_i64())
+                    || (k == "manual" && v.is_boolean()))
+                    && matches!(
+                        k.as_str(),
+                        "id" | "session"
+                            | "project"
+                            | "product"
+                            | "branch"
+                            | "commit"
+                            | "event"
+                            | "created_at"
+                            | "manual"
+                    )
+            });
+        }
+        item["ready"] = json!(Store::summary(&dir.join("summary.md")).is_ok_and(|s| s.is_some()));
+        rows.push(item);
+    }
+    Ok(())
+}
+
+pub fn journal() -> Result<Vec<V>> {
+    let (output, _) = Store::location()?;
+    let mut rows = Vec::new();
+    if output.try_exists()? {
+        for entry in fs::read_dir(output)?.flatten() {
+            if entry.file_name().to_str().is_some_and(valid_key)
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                // Inaccessible worktrees must not hide the rest of the journal.
+                let _ = collect(&entry.path(), &mut rows, true);
+            }
+        }
+    }
+    sort_records(&mut rows);
+    Ok(rows)
+}
+
+fn stored(folder: &str, id: &str) -> Result<(PathBuf, V)> {
+    let store = Store::open(absolute(&json!(folder))?)?;
+    let dir = store.record(id)?;
+    let item = snapshot(&dir)?;
+    ensure!(item["project"] == folder, "Wrong worktree");
+    Ok((dir, item))
+}
+
+pub fn record_dir(folder: &str, id: &str) -> Result<PathBuf> {
+    Ok(stored(folder, id)?.0)
+}
+
+pub fn browse(folder: Option<&str>, id: Option<&str>) -> Result<V> {
+    if let Some(id) = id {
+        let (dir, item) = stored(folder.context("Missing project")?, id)?;
+        let summary = Store::summary(&dir.join("summary.md"));
+        Ok(
+            json!({"summary":summary.as_ref().ok().and_then(|v|v.as_deref()),"summary_error":summary.is_err(),"changes":item["changes"].as_str()}),
+        )
+    } else if let Some(folder) = folder {
+        let path = absolute(&json!(folder))?;
+        ensure!(path.is_dir(), "Choose an existing folder");
+        let store = Store::open(project(&json!({"cwd":path}))?)?;
+        let mut rows = Vec::new();
+        collect(&store.root, &mut rows, true)?;
+        sort_records(&mut rows);
+        Ok(json!({"folder":store.project,"records":rows}))
+    } else {
+        Ok(json!({"records":journal()?}))
+    }
 }

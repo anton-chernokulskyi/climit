@@ -16,7 +16,7 @@ fn main() -> Result<()> {
         "handoff"
             if matches!(
                 args.peek().map(String::as_str),
-                Some("gap" | "save" | "show" | "export")
+                Some("gap" | "list" | "save" | "show" | "export")
             ) =>
         {
             2
@@ -97,7 +97,7 @@ fn main() -> Result<()> {
         clients.pop().unwrap()
     };
     let name = p.name;
-    let exe = std::env::current_exe()?;
+    let exe = integration_path(std::env::current_exe()?);
     match cmd.as_str() {
         "handoff" => handoff::cli(Some(name), &cmd, &arg, args.next().as_deref())?,
         "install" | "uninstall" | "migrate" => {
@@ -235,14 +235,22 @@ fn show_with_parent(s: &Value, parent_error: &Value) {
             })
             .unwrap_or("—".into())
     };
-    println!(
-        "{} · {} · week {} · 5h {} · stop {}",
-        s["name"].as_str().or(s["product"].as_str()).unwrap(),
-        s["state"].as_str().unwrap(),
-        pct(&s["week"]["used_percentage"]),
-        pct(&s["five_hour"]["used_percentage"]),
-        pct(&s["stop"])
-    );
+    let mut parts = vec![
+        s["name"]
+            .as_str()
+            .or(s["product"].as_str())
+            .unwrap()
+            .to_owned(),
+        s["state"].as_str().unwrap().to_owned(),
+    ];
+    for (name, key) in [("week", "week"), ("5h", "five_hour")] {
+        let used = &s[key]["used_percentage"];
+        if used.is_number() {
+            parts.push(format!("{name} {}", pct(used)));
+        }
+    }
+    parts.push(format!("stop {}", pct(&s["stop"])));
+    println!("{}", parts.join(" · "));
     if let Some(e) = s["error"].as_str().filter(|_| &s["error"] != parent_error) {
         eprintln!("{e}")
     }
@@ -254,4 +262,18 @@ fn toggle(arg: &str) -> Result<Value> {
         "off" => Ok(json!(false)),
         _ => bail!("Use on or off"),
     }
+}
+
+// Homebrew resolves the executable to a versioned keg. Persist its opt link
+// only after checking that the link really selects this executable.
+fn integration_path(exe: std::path::PathBuf) -> std::path::PathBuf {
+    if let Some(cellar) = exe.ancestors().nth(4).filter(|dir| dir.ends_with("Cellar")) {
+        if let Some(root) = cellar.parent() {
+            let stable = root.join("opt/climit-cli/bin/climit");
+            if stable.canonicalize().as_ref().is_ok_and(|p| p == &exe) {
+                return stable;
+            }
+        }
+    }
+    exe
 }

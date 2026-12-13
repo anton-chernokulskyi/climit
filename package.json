@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "desktop": "tauri build"
+    "desktop": "tauri build",
+    "version:check": "node release/version.mjs check",
+    "version:prepare": "node release/version.mjs prepare",
+    "release": "node release/version.mjs release"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

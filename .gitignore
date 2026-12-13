@@ -10,3 +10,6 @@ SUMMARY.md
 /binaries/
 /gen/
 /artifacts/
+
+/packages/
+*.key

@@ -18,6 +18,7 @@ Continuity
   checkpoint                   capture local Git metadata and changed paths
   handoff                      create a snapshot and print a summary prompt
   handoff list                 list this project's records as JSON
+  handoff list --all           list local record metadata across worktrees
   handoff save ID              read a new Markdown summary from stdin
   handoff show ID              display a portable record
   handoff export ID            write Markdown to stdout

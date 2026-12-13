@@ -3,8 +3,7 @@ use climit::*;
 use serde_json::{json, Value as V};
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{
-    image::Image,
-    tray::{MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
 use tauri_plugin_autostart::ManagerExt;
@@ -19,43 +18,21 @@ fn cli() -> PathBuf {
             "climit"
         })
 }
-fn ring(p: f64, level: usize) -> Image<'static> {
-    let mut data = Vec::new();
-    for y in 0..44 {
-        for x in 0..44 {
-            let (a, b) = (x as f64 - 21.5, y as f64 - 21.5);
-            let active =
-                a.atan2(-b).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU < p / 100.;
-            let color = if active {
-                [
-                    [157, 162, 165],
-                    [41, 181, 125],
-                    [246, 160, 50],
-                    [239, 82, 75],
-                ][level]
-            } else {
-                [136, 146, 153]
-            };
-            data.extend(color);
-            data.push(if (14.0..20.5).contains(&a.hypot(b)) {
-                if active {
-                    255
-                } else {
-                    150
-                }
-            } else {
-                0
-            });
-        }
-    }
-    Image::new_owned(data, 44, 44)
-}
+#[path = "desktop/tray.rs"]
+mod indicator;
+#[path = "desktop/updates.rs"]
+mod updates;
+type Point = tauri::PhysicalPosition<f64>;
+
 #[derive(Default)]
 struct Cache {
     data: Mutex<V>,
     mode: Mutex<String>,
     refresh: [Mutex<()>; PRODUCTS.len()],
     drawing: Mutex<()>,
+    anchor: Mutex<Option<Point>>,
+    blurred: Mutex<Option<std::time::Instant>>,
+    dropped: Mutex<Option<String>>,
 }
 fn draw(app: &AppHandle) {
     let cache = app.state::<Cache>();
@@ -65,45 +42,7 @@ fn draw(app: &AppHandle) {
         return;
     };
     let mode = app.state::<Cache>().mode.lock().unwrap().clone();
-    let mut labels = vec![];
-    let mut level = 0;
-    let mut max: Option<f64> = None;
-    let mut tip = vec![];
-    for name in PRODUCTS {
-        let s = &v[name];
-        if name == AGY && s["detected"] != true {
-            continue;
-        }
-        let val = s["week"]["used_percentage"].as_f64();
-        let label = val.map(|x| format!("{x:.0}%")).unwrap_or("—".into());
-        tip.push(format!(
-            "{name} · {label} · {}",
-            s["state"].as_str().unwrap_or("unknown")
-        ));
-        if PRODUCTS.contains(&mode.as_str()) && mode != name {
-            continue;
-        }
-        labels.push(label);
-        if let Some(p) = val {
-            max = Some(max.unwrap_or(0.).max(p))
-        }
-        level = level.max(match s["state"].as_str() {
-            Some("stop" | "pacestop") => 3,
-            Some("pace" | "warn" | "handoff") => 2,
-            Some("ok") => 1,
-            _ => 0,
-        });
-    }
-    let _ = tray.set_icon(Some(ring(max.unwrap_or(0.), level)));
-    let _ = tray.set_tooltip(Some(tip.join("\n")));
-    let title = match mode.as_str() {
-        "icon" => String::new(),
-        "both" => labels.join(" · "),
-        _ => max
-            .map(|p| format!("{:.0}%", if mode == "remaining" { 100. - p } else { p }))
-            .unwrap_or("—".into()),
-    };
-    let _ = tray.set_title(Some(title));
+    indicator::apply(&tray, indicator::reading(&v, &mode));
 }
 fn update(app: &AppHandle, force: bool) {
     std::thread::scope(|scope| {
@@ -118,7 +57,9 @@ fn update_client(app: &AppHandle, name: &str, force: bool) {
     let _guard = state.refresh[index].lock().unwrap();
     let res = (|| -> anyhow::Result<V> {
         let p = Profile::new(name)?;
-        let mut s = p.snapshot("", None, force)?;
+        let mut s = p.snapshot("", None, force).unwrap_or_else(
+            |e| json!({"state":"unknown","error":e.to_string(),"settings":p.config().ok()}),
+        );
         s["detected"] = json!(p.detected());
         s["installed"] = p.installed(&cli());
         Ok(s)
@@ -148,13 +89,13 @@ fn update_client(app: &AppHandle, name: &str, force: bool) {
     draw(app);
 }
 fn notify(app: &AppHandle, name: &str, s: &V, old: &V) {
-    if s["alert"] == old["alert"] {
+    if s["alert"] == old["alert"] || s["state"] == "paused" {
         return;
     }
     let label = match s["alert"].as_str() {
         Some("handoff") => "Handoff threshold",
-        Some("warn") => "Weekly warning",
-        Some("stop") => "Weekly threshold",
+        Some("warn") => "Approaching weekly limit",
+        Some("stop") => "Weekly threshold reached",
         Some("pace" | "pacestop") => "Daily budget",
         _ => return,
     };
@@ -208,10 +149,17 @@ fn snapshot(app: AppHandle, history: bool) -> V {
     if v.is_null() {
         v = json!({})
     }
-    v["autostart"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+    v["autostart"] = json!(app.autolaunch().is_enabled().ok());
+    v["channel"] = json!(updates::channel());
+    v["windows"] = json!(cfg!(windows));
+    v["dropped"] = json!(state.dropped.lock().unwrap().take());
     v["version"] = json!(VERSION);
     if std::env::args().any(|a| a == "--smoke-test") {
         v["smoke"] = json!(true);
+        v["expected_channel"] =
+            json!(std::env::args()
+                .find_map(|s| s.strip_prefix("--expect-channel=").map(str::to_owned)));
+        v["fixture"] = json!(std::env::var("CLIMIT_SMOKE_FOLDER").ok());
         v["expect_source_error"] = json!(std::env::args().any(|a| a == "--expect-source-error"));
         v["expect_hook_error"] = json!(std::env::args().any(|a| a == "--expect-hook-error"));
     }
@@ -221,6 +169,10 @@ fn snapshot(app: AppHandle, history: bool) -> V {
 async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
         match key.as_str() {
+            "smoke_error" if std::env::args().any(|a| a == "--smoke-test") => {
+                eprintln!("Webview check failed: {value}");
+                app.exit(31);
+            }
             "smoke"
                 if std::env::args().any(|a| a == "--smoke-test")
                     && value.as_f64() == Some(f64::from(SMOKE_SAMPLE)) =>
@@ -245,7 +197,8 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
             _ => {
                 let p = Profile::new(&name)?;
                 match key.as_str() {
-                    "refresh" => (),
+                    "refresh" | "retry" => (),
+                    "defaults" => p.reset_controls()?,
                     "hook" | "status" => {
                         anyhow::ensure!(cli().is_file(), "CLI missing from app folder");
                         p.integrate(&cli(), &key, value == true)?
@@ -255,7 +208,7 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
                 if key == "refresh" {
                     update(&app, true)
                 } else {
-                    update_client(&app, p.name, false)
+                    update_client(&app, p.name, key == "retry")
                 }
             }
         }
@@ -265,32 +218,132 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
-fn show(app: &AppHandle, pos: Option<tauri::PhysicalPosition<f64>>) {
+
+#[tauri::command]
+async fn records(folder: Option<String>, id: Option<String>) -> Result<V, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        handoff::browse(folder.as_deref(), id.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn reveal(folder: String, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let dir = handoff::record_dir(&folder, &id)?;
+        #[cfg(target_os = "macos")]
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        #[cfg(windows)]
+        let mut cmd = std::process::Command::new("explorer.exe");
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let mut cmd = std::process::Command::new("xdg-open");
+        let mut child = cmd.arg(dir).spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn fit(app: AppHandle, height: f64) {
     let w = app.get_webview_window("main").unwrap();
-    if let Some(pt) = pos {
-        if let Ok(Some(m)) = w.monitor_from_point(pt.x, pt.y) {
-            let area = m.work_area();
-            let (x, y) = (area.position.x, area.position.y);
-            let width = (376. * m.scale_factor()) as i32;
-            let height = (590. * m.scale_factor()) as i32;
-            let left =
-                (pt.x as i32 - width / 2).clamp(x, (x + area.size.width as i32 - width).max(x));
-            let top = if pt.y as i32 > y + area.size.height as i32 / 2 {
-                (y + area.size.height as i32 - height - 5).max(y)
-            } else {
-                y + 5
-            };
-            let _ = w.set_position(tauri::PhysicalPosition::new(left, top));
+    let anchor = *app.state::<Cache>().anchor.lock().unwrap();
+    let monitor = anchor
+        .and_then(|pt| w.monitor_from_point(pt.x, pt.y).ok().flatten())
+        .or_else(|| w.current_monitor().ok().flatten());
+    let Some(m) = monitor else { return };
+    let area = m.work_area();
+    let (x, y) = (area.position.x, area.position.y);
+    let scale = m.scale_factor();
+    let width = ((340. * scale).round() as i32).min(area.size.width as i32);
+    let height = ((height.clamp(120., 600.) * scale).ceil() as i32)
+        .min((area.size.height as i32 - 10).max(1));
+    if let Some(pt) = anchor {
+        let right = x + area.size.width as i32 - width;
+        let margin = ((5. * scale) as i32).min((right - x) / 2);
+        let left = (pt.x as i32 - width / 2).clamp(x + margin, right - margin);
+        let top = if pt.y as i32 > y + area.size.height as i32 / 2 {
+            y + area.size.height as i32 - height - 5
+        } else {
+            y + 5
+        };
+        let _ = w.set_position(tauri::PhysicalPosition::new(left, top));
+    }
+    let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
+}
+fn show(app: &AppHandle, page: &str) {
+    let w = app.get_webview_window("main").unwrap();
+    let state = app.state::<Cache>();
+    if state.anchor.lock().unwrap().is_none() {
+        if let Some(rect) = app
+            .tray_by_id("limits")
+            .and_then(|tray| tray.rect().ok().flatten())
+        {
+            let scale = w.scale_factor().unwrap_or(1.);
+            let mut center = rect.position.to_physical::<f64>(scale);
+            let size = rect.size.to_physical::<f64>(scale);
+            center.x += size.width / 2.;
+            center.y += size.height / 2.;
+            *state.anchor.lock().unwrap() = Some(center);
         }
+    }
+    let _ = w.eval(format!("window.climitOpen?.({})", json!(page)));
+    if let Ok(size) = w.inner_size() {
+        fit(
+            app.clone(),
+            size.height as f64 / w.scale_factor().unwrap_or(1.),
+        );
     }
     let _ = w.show();
     let _ = w.set_focus();
 }
+fn clicked(app: &AppHandle, position: Point) {
+    let w = app.get_webview_window("main").unwrap();
+    let cache = app.state::<Cache>();
+    *cache.anchor.lock().unwrap() = Some(position);
+    // A tray click may send focus lost just before the button-up event.
+    let recent = cache
+        .blurred
+        .lock()
+        .unwrap()
+        .take()
+        .is_some_and(|t| t.elapsed().as_millis() < 180);
+    if w.is_visible().unwrap_or(false) || recent {
+        let _ = w.hide();
+    } else {
+        show(app, "home")
+    }
+}
+#[cfg(target_os = "macos")]
+fn round_panel(app: &tauri::App) -> tauri::Result<()> {
+    use objc2_app_kit::{NSColor, NSWindow};
+    let panel = app.get_webview_window("main").unwrap();
+    // SAFETY: Tauri owns this NSWindow throughout setup on the main thread.
+    let window = unsafe { &*panel.ns_window()?.cast::<NSWindow>() };
+    if let Some(view) = window.contentView() {
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(20.);
+            layer.setMasksToBounds(true);
+            window.setOpaque(false);
+            window.setBackgroundColor(Some(&NSColor::clearColor()));
+            window.setHasShadow(true);
+        }
+    }
+    Ok(())
+}
 fn main() {
     tauri::Builder::default()
         .manage(Cache::default())
+        .manage(updates::Pending::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show(app, None)
+            show(app, "home")
         }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
@@ -298,26 +351,63 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![snapshot, action])
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            action,
+            fit,
+            records,
+            reveal,
+            updates::check_update,
+            updates::install_update
+        ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            #[cfg(target_os = "macos")]
+            round_panel(app)?;
+            let menu = tauri::menu::MenuBuilder::new(app)
+                .text("home", "Open Climit")
+                .text("history", "History")
+                .text("handoffs", "Handoffs")
+                .separator()
+                .text("pause", "Pause guard…")
+                .text("settings", "Settings…")
+                .separator()
+                .text("quit", "Quit Climit")
+                .build()?;
             TrayIconBuilder::with_id("limits")
-                .icon(ring(0., 0))
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "quit" => app.exit(0),
+                    page @ ("home" | "history" | "settings" | "pause" | "handoffs") => {
+                        show(app, page)
+                    }
+                    _ => (),
+                })
+                .icon_templated(indicator::icon(None, 0, false))
                 .tooltip("Climit")
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         position,
-                        button_state: MouseButtonState::Up,
+                        button,
+                        button_state,
                         ..
                     } = event
                     {
-                        show(tray.app_handle(), Some(position))
+                        let app = tray.app_handle();
+                        if button == MouseButton::Right {
+                            *app.state::<Cache>().anchor.lock().unwrap() = Some(position);
+                        } else if button == MouseButton::Left
+                            && button_state == MouseButtonState::Up
+                        {
+                            clicked(app, position);
+                        }
                     }
                 })
                 .build(app)?;
             if !std::env::args().any(|a| a == "--hidden") {
-                show(app.handle(), None)
+                show(app.handle(), "home")
             }
             for name in PRODUCTS {
                 let handle = app.handle().clone();
@@ -329,7 +419,18 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| match e {
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
+                if paths.len() == 1 && paths[0].is_dir() =>
+            {
+                *w.state::<Cache>().dropped.lock().unwrap() = paths[0].to_str().map(String::from);
+                if let Some(view) = w.get_webview_window("main") {
+                    let _ = view.eval("window.climitDrop?.()");
+                }
+            }
             tauri::WindowEvent::Focused(false) => {
+                if w.is_visible().unwrap_or(false) {
+                    *w.state::<Cache>().blurred.lock().unwrap() = Some(std::time::Instant::now());
+                }
                 let _ = w.hide();
             }
             tauri::WindowEvent::CloseRequested { api, .. } => {

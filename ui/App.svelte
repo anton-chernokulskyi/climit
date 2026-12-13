@@ -1,553 +1,606 @@
 <script>
-  import logo from "./logo.svg";
   import { invoke } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
+  import {
+    names,
+    clients,
+    logos,
+    when,
+    pct,
+    states,
+    priority,
+    status,
+    problem,
+  } from "./view";
+  import Icon from "./Icon.svelte";
+  import Meters from "./Meters.svelte";
+  import Overview from "./Overview.svelte";
+  import Details from "./Details.svelte";
+  import History from "./History.svelte";
+  import Handoffs from "./Handoffs.svelte";
+  import Settings from "./Settings.svelte";
+  import logo from "./logo.svg";
+  import "./system.css";
+  let automatic = localStorage.checkUpdates === "true",
+    checking = false,
+    available = null,
+    installing = false,
+    updateMessage = "";
+  async function checkUpdates(silent = false) {
+    if (checking || installing || data.smoke || data.channel !== "direct")
+      return;
+    checking = true;
+    updateMessage = "";
+    if (silent) localStorage.lastCheck = String(Date.now());
+    try {
+      available = await invoke("check_update");
+      if (!silent) {
+        if (available && page === "settings" && !dialog) openDialog("update");
+        else if (!available) updateMessage = "Up to date";
+      }
+    } catch (e) {
+      if (!silent) updateMessage = String(e);
+    } finally {
+      checking = false;
+    }
+  }
+  async function installUpdate() {
+    if (!available || installing) return;
+    installing = true;
+    try {
+      await invoke("install_update", { version: available.version });
+    } catch (e) {
+      available = null;
+      installing = false;
+      closeDialog();
+      updateMessage = String(e);
+    } finally {
+      installing = false;
+    }
+  }
   let data = {},
-    page = "Overview",
+    page = "home",
     product = "claude",
+    stack = [],
+    dialog = "",
     busy = false,
     error = "",
-    clock = Date.now() / 1000;
-  const names = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" },
-    states = {
-      unknown: "No data",
-      ok: "On track",
-      pace: "Ahead of budget",
-      pacestop: "Daily stop",
-      warn: "Near stop",
-      handoff: "Handoff",
-      stop: "Weekly stop",
-      off: "Guard off",
-      paused: "Paused",
-      stale: "Outdated",
-    };
-  let theme = localStorage.theme || "system",
-    mode = localStorage.mode || "max";
-  let pool = "gemini";
-  $: current = (page === "History" && product === "antigravity"
-    ? data[product]?.groups?.find(g => g.id === pool) : null) || data[product];
-  $: cards = Object.keys(names).flatMap(name => {
-    const s = data[name];
-    if (s?.groups?.length) return s.groups.map(g => ({name, s:{...s,...g}}));
-    return [{name,s}];
-  });
-  $: cfg = current?.settings;
-  $: document.documentElement.style.colorScheme =
-    theme === "system" ? "light dark" : theme;
-  const pct = (n) => (n == null ? "—" : Math.round(n) + "%");
-  const when = (t) =>
-    t
-      ? new Date(t * 1000).toLocaleString(undefined, {
-          weekday: "short",
-          hour: "2-digit",
-          minute: "2-digit",
-        })
-      : "—";
-  const age = (t) =>
-    !t
-      ? "Waiting for usage"
-      : clock - t < 60
-        ? "Just updated"
-        : Math.floor((clock - t) / 60) + "m ago";
+    feedback = "",
+    timer,
+    serial = 0;
+  let mode = localStorage.mode || "max",
+    theme = localStorage.theme || "system",
+    welcomed = !!localStorage.welcomed;
+  let pauseFor = "claude",
+    recordCount = 0,
+    recordDetail = false,
+    dropped = "",
+    handoffs,
+    root,
+    scroll,
+    focusBack,
+    initial = true;
+  const titles = {
+    settings: "Settings",
+    history: "History",
+    handoffs: "Handoffs",
+  };
+  const tools = [
+    ["history", "History"],
+    ["handoff", "Handoffs"],
+    ["refresh", "Refresh usage"],
+    ["settings", "Settings"],
+  ];
+  $: ready = clients.every((c) => data[c]);
+  $: visible = clients.filter((c) => data[c]?.detected || data[c]?.error);
+  $: welcome = ready && page === "home" && !visible.length;
+  $: current = data[product];
+  $: pauses = visible.filter((c) => data[c]?.settings);
+  $: thresholds = [
+    ...new Set(
+      visible.map((c) => (data[c]?.settings?.enabled ? data[c]?.stop : null)),
+    ),
+  ];
+  $: alert = priority.find((k) => visible.some((id) => status(data[id]) === k));
+  $: problemId = visible.find((id) => problem(data[id]));
+  $: alertId = visible.find((id) => status(data[id]) === alert && alert);
+  $: document.documentElement.dataset.theme = theme;
+  function note(text) {
+    feedback = text;
+    clearTimeout(timer);
+    timer = setTimeout(() => (feedback = ""), 1900);
+  }
+  function setTheme(t) {
+    theme = localStorage.theme = t;
+  }
+  function setMode(m) {
+    mode = localStorage.mode = m;
+    act("mode", m);
+  }
+  function hide() {
+    invoke("action", { name: product, key: "hide", value: true }).catch(
+      (e) => (error = String(e)),
+    );
+  }
   async function poll() {
-    clock = Date.now() / 1000;
-    data = await invoke("snapshot", { history: page === "History" });
-    if (data.smoke && data.antigravity?.groups?.length === 2 && data.codex?.state === "ok" && data.claude?.state === "ok") {
-      await tick();
-      const sourceErrors = document.querySelectorAll('.note[title="Fixture unavailable"]');
-      if (sourceErrors.length !== (data.expect_source_error ? 2 : 0)) return;
-      if (Boolean(data.codex.installed?.errors?.hook) !== data.expect_hook_error) return;
-      if (data.expect_hook_error) {
-        product = "codex";
-        page = "Settings";
-        await tick();
-        if (document.querySelector('[title*="FIXTURE_PRIVATE"]') || !document.querySelector('button[disabled][title*="config.toml"]')) return;
-        if (!document.querySelector("button[disabled][title]") || !document.querySelector('input[type="number"]')) return;
+    const seq = ++serial;
+    try {
+      const next = await invoke("snapshot", { history: page === "history" });
+      if (seq !== serial) return;
+      data = next;
+      if (
+        automatic &&
+        Date.now() - Number(localStorage.lastCheck || 0) > 86400000
+      )
+        checkUpdates(true);
+      if (next.dropped) {
+        dropped = next.dropped;
+        if (page !== "handoffs") go("handoffs");
       }
-      await invoke("action", {
-        key: "smoke",
-        name: "codex",
-        value: data.codex.week.used_percentage,
-      });
+      if (data.smoke && initial && clients.every((id) => data[id])) {
+        initial = false;
+        await tick();
+        const { smoke } = await import("./smoke");
+        await smoke(data, go, back, openDialog);
+      }
+    } catch (e) {
+      error = String(e);
+      if (data.smoke)
+        await invoke("action", {
+          key: "smoke_error",
+          name: product,
+          value: error,
+        });
     }
   }
   async function act(key, value = true, name = product) {
+    if (busy) return;
     busy = true;
     error = "";
     try {
-      await invoke("action", { key, value, name });
+      await invoke("action", { name, key, value });
+      if (key === "quit") return;
       await poll();
+      if (["defaults", "pause_until"].includes(key)) closeDialog();
+      if (key === "retry" || key === "refresh")
+        note(
+          (key === "retry" ? [name] : visible).some((id) => data[id]?.error)
+            ? "Check provider details"
+            : "Usage updated",
+        );
+      if (["hook", "status"].includes(key))
+        note("Restart " + names[name] + " to apply");
+      return true;
     } catch (e) {
       error = String(e);
+      await poll();
     } finally {
       busy = false;
     }
   }
+  async function go(to, id = product) {
+    const previous = stack.at(-1);
+    if (previous?.page === to && previous.product === id) return pop();
+    stack.push({
+      page,
+      product,
+
+      index: [...root.querySelectorAll("button,select,input")].indexOf(
+        document.activeElement,
+      ),
+      scroll: scroll.scrollTop,
+    });
+    page = to;
+    product = id;
+    error = "";
+    dialog = "";
+    if (page === "history") {
+      if (!visible.includes(product)) product = visible[0] || "claude";
+      poll();
+    }
+    await tick();
+    scroll.scrollTop = 0;
+    root.focus({ preventScroll: true });
+  }
+  function back() {
+    if (dialog) return closeDialog();
+    if (page === "handoffs" && handoffs) return handoffs.back();
+    pop();
+  }
+  async function pop() {
+    if (!stack.length) return hide();
+    const prev = stack.pop();
+    page = prev.page;
+    product = prev.product;
+    error = "";
+    if (page === "history") poll();
+    await tick();
+    scroll.scrollTop = prev.scroll;
+    const target = root.querySelectorAll("button,select,input")[prev.index];
+    (target || root).focus({ preventScroll: true });
+  }
+  async function openDialog(kind) {
+    if (kind === "pause")
+      pauseFor = pauses.includes(product) ? product : pauses[0] || "claude";
+    focusBack = document.activeElement;
+    dialog = kind;
+    error = "";
+    await tick();
+    root.querySelector(".sheet button:not(:disabled), .sheet select")?.focus();
+  }
+  function closeDialog() {
+    if (installing) return;
+    dialog = "";
+    error = "";
+    tick().then(() => focusBack?.focus());
+  }
+  async function open(pageId) {
+    stack = [];
+    dialog = "";
+    page = "home";
+    error = "";
+    product = visible[0] || "claude";
+    await tick();
+    scroll.scrollTop = 0;
+    if (pageId === "pause") openDialog("pause");
+    else if (pageId !== "home") go(pageId);
+    poll();
+  }
+  function keyboard(e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      back();
+    }
+    if (dialog && e.key === "Tab") {
+      const items = [
+        ...root.querySelectorAll(
+          ".sheet button:enabled,.sheet input:enabled,.sheet select:enabled",
+        ),
+      ];
+      if (document.activeElement === (e.shiftKey ? items[0] : items.at(-1))) {
+        e.preventDefault();
+        (e.shiftKey ? items.at(-1) : items[0])?.focus();
+      }
+    }
+  }
   onMount(() => {
-    act("mode", mode);
-    const refreshVisible = () => {
-      if (!document.hidden || data.smoke) poll().catch(e => error = String(e));
+    window.climitOpen = open;
+    window.climitDrop = poll;
+    let last = 0;
+    const resize = () => {
+      const height = Math.ceil(
+        [...root.querySelectorAll("header,.content,footer")].reduce(
+          (sum, n) => sum + n.getBoundingClientRect().height,
+          0,
+        ),
+      );
+      const target = Math.min(
+        554,
+        Math.max(
+          height,
+          (root.querySelector(".sheet")?.scrollHeight || 0) + 30,
+        ),
+      );
+      if (target !== last) {
+        last = target;
+        invoke("fit", { height: target }).catch((e) => (error = String(e)));
+      }
     };
-    const id = setInterval(refreshVisible, 2500);
-    document.addEventListener("visibilitychange", refreshVisible);
+    const observer = new ResizeObserver(resize);
+    const watch = () => {
+      observer.disconnect();
+      root
+        .querySelectorAll("header,.content,footer,.sheet")
+        .forEach((n) => observer.observe(n));
+    };
+    const mutations = new MutationObserver(watch);
+    mutations.observe(root, { childList: true, subtree: true });
+    watch();
+    invoke("action", { name: product, key: "mode", value: mode }).catch(
+      (e) => (error = String(e)),
+    );
+    poll();
+    const loop = setInterval(() => {
+      if (!document.hidden || data.smoke) poll();
+    }, 2500);
     return () => {
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", refreshVisible);
+      clearInterval(loop);
+      clearTimeout(timer);
+      observer.disconnect();
+      mutations.disconnect();
     };
   });
-  function setting(e, key) {
-    act(
-      key,
-      e.target.type === "checkbox"
-        ? e.target.checked
-        : e.target.type === "number"
-          ? Number(e.target.value)
-          : e.target.value,
-    );
-  }
-  function pause(e, name) {
-    act(
-      "pause_until",
-      Number(e.target.value)
-        ? Math.floor(Date.now() / 1000) + Number(e.target.value)
-        : 0,
-      name,
-    );
-    e.target.value = "";
-  }
-  function series(rows) {
-    let start = rows[0][0],
-      span = Math.max(1, rows.at(-1)[0] - start);
-    return rows
-      .map(
-        ([t, p, r], i) =>
-          (i && rows[i - 1][2] === r ? "L" : "M") +
-          ((t - start) / span) * 300 +
-          " " +
-          (100 - p),
-      )
-      .join(" ");
-  }
 </script>
 
-<svelte:window
-  on:keydown={(e) => {
-    if (e.key === "Escape") act("hide");
-  }}
-/>
-<header>
-  <img src={logo} alt="" width="31" height="31" />Climit
-  <span class="space"></span><button
-    aria-label="Refresh"
-    disabled={busy}
-    on:click={() => act("refresh")}
-  >
-    {busy ? "…" : "↻"}
-  </button><button aria-label="Hide" on:click={() => act("hide")}>×</button>
-</header>
-<nav>
-  {#each ["Overview", "History", "Settings"] as tab}<button
-      class:chosen={page === tab}
-      on:click={() => {
-        page = tab;
-        if (tab === "History") poll().catch(e => error = String(e));
-        error = "";
-      }}
-    >
-      {tab}
-    </button>{/each}
-</nav>
-<main>
-  {#if error}<p class="error">{error}</p>{/if}
-  {#if page === "Overview"}
-    {#each cards as {name, s}}
-      <section class={s?.state || "unknown"}>
-        <div class="row">
-          <strong><i></i>{names[name]}</strong><small>
-            {states[s?.state] || "Checking…"}
-          </small>
-        </div>
-        {#if s?.name}<b>{s.name}</b>{/if}
-        {#each [["Weekly", s?.week], ["5 hours", s?.five_hour]] as [title, w]}
-          <div class="row">
-            <b>{title}</b><span>
-              {w?.resets_at ? "Resets " + when(w.resets_at) : ""}
-            </span><b>{pct(w?.used_percentage)}</b>
-          </div>
-          <div class="track">
-            <div
-              style:width={Math.min(100, w?.used_percentage || 0) + "%"}
-            ></div>
-            {#if title === "Weekly" && s?.stop}<em style:left={s.stop + "%"}
-              ></em>{/if}
-          </div>
+<svelte:window on:keydown={keyboard} />
+<div class="panel" bind:this={root} tabindex="-1">
+  <header inert={!!dialog}>
+    {#if page === "home"}
+      Climit
+      <aside>
+        {#each tools as [key, title]}
+          <button
+            aria-label={title}
+            {title}
+            class:busy={key === "refresh" && busy}
+            disabled={key === "refresh" && busy}
+            on:click={() =>
+              key === "refresh"
+                ? act("refresh")
+                : go(
+                    key === "handoff" ? "handoffs" : key,
+                    visible[0] || "claude",
+                  )}
+          >
+            <Icon name={key} size={17} />
+          </button>
         {/each}
-        <div class="row muted">
-          <span>Budget {pct(s?.budget?.percent)} · Stop {pct(s?.stop)}</span>
-          {#if s?.paused_until}<button
-              on:click={() => act("pause_until", 0, name)}
-            >
-              Resume
-            </button>
-          {:else if s?.settings && (s.installed?.hook || s.source)}
-            <select
-              aria-label={"Pause " + name}
-              on:change={(e) => pause(e, name)}
-            >
-              <option value="" disabled selected>Pause</option><option
-                value="900"
-              >
-                15 min
-              </option><option value="3600">1 hour</option><option
-                value="86400"
-              >
-                1 day
-              </option>
-            </select>
-          {:else}<button
-              on:click={() => {
-                product = name;
-                page = "Settings";
-              }}
-            >
-              Set up →
-            </button>{/if}
-        </div>
-        <div class="note" title={s?.error || ""}>
-          {(s?.week ? null : s?.error) ||
-            (!s?.detected ? "Client folder not found" : age(s.updated_at))}{s
-            ?.installed?.hook
-            ? " · Hook installed"
-            : s?.detected
-              ? s.installed?.errors?.hook ? " · Hook unknown" : " · Native hook off"
-              : ""}
-        </div>
-      </section>
-    {/each}
-  {:else}
-    <nav>
-      {#each Object.keys(names) as name}<button
-          class:chosen={product === name}
-          on:click={() => (product = name)}
-        >
-          {names[name]}
-        </button>{/each}
-    </nav>
-    {#if page === "History"}
-      {#if product === "antigravity" && data[product]?.groups?.length}
-        <label>Quota group<select bind:value={pool}>
-          {#each data[product].groups as group}<option value={group.id}>{group.name}</option>{/each}
-        </select></label>
-      {/if}
-      {#if current?.history_error}<p class="error">
-          {current.history_error}
-        </p>{/if}
-      <section>
-        <div class="row">
-          <strong>Weekly usage</strong><small>30 days</small>
-        </div>
-        {#if current?.history?.length > 1}
-          <svg viewBox="-3 -5 306 110" aria-label="Weekly percentage over time">
-            <path
-              d="M0 0H300 M0 50H300 M0 100H300"
-              stroke="currentColor"
-              opacity=".14"
-            /><path
-              d={series(current.history)}
-              stroke="var(--green)"
-              stroke-width="2.5"
-              fill="none"
-            />
-          </svg>
-          <div class="row muted">
-            {#each [current.history[0], current.history.at(-1)] as point}<span>
-                {new Date(point[0] * 1000).toLocaleDateString()}
-              </span>{/each}
-          </div>
-        {:else}<p>History appears after two hourly samples.</p>{/if}
-        <div class="row">
-          Projected at reset <strong>{pct(current?.forecast)}</strong>
-        </div>
-        <p>
-          Based on average usage since the weekly reset. Available after the
-          first hour.
-        </p>
-        {#each current?.models || [] as m}<div class="row">
-            {m.name}<b>{pct(m.used_percentage)}</b>
-          </div>{/each}
-      </section>
+      </aside>
     {:else}
-      {#if cfg}
-        <section>
-          {#each [["hook", product === "antigravity" ? "App + CLI guard" : "Tool hook"], ["status", "Terminal status line"]] as [key, title]}
-            <label>
-              {title}<button
-                disabled={busy || current.installed?.[key] == null}
-                title={current.installed?.errors?.[key] || ""}
-                on:click={() => act(key, !current.installed?.[key])}
-              >
-                {current.installed?.[key] == null ? "Unknown" : current.installed[key] ? "Remove" : "Install"}
-              </button>
-            </label>
-          {/each}
-          <p>
-            Restart {names[product]} after changes.{product === "codex"
-              ? " Trust the hook in /hooks."
-              : ""}
-          </p>
-          {#each [["enabled", "Guard enabled"], ["notify", "Notifications"]] as [key, title]}<label>
-              {title}<input
-                type="checkbox"
-                checked={cfg[key]}
-                on:change={(e) => setting(e, key)}
-              />
-            </label>{/each}
-          <label>Automatic handoff<input type="checkbox"
-            checked={cfg.handoff?.enabled !== false}
-            on:change={e => setting(e,"handoff_enabled")} /></label>
-          {#each [["stop", "Weekly stop (%)"], ["warn_gap", "Warning gap (pp)"], ["pace_slack", "Daily slack (pp)"]] as [key, title]}<label>
-              {title}<input
-                type="number"
-                min={key === "stop" ? 1 : 0}
-                max={key === "stop" ? 100 : 50}
-                value={cfg[key]}
-                on:change={(e) => setting(e, key)}
-              />
-            </label>{/each}
-          <label>
-            Daily budget<select
-              value={cfg.pace}
-              on:change={(e) => setting(e, "pace")}
+      <button class="back" on:click={back} aria-label="Back">
+        <Icon name="back" size={19} />
+        {#if ["profile", "details"].includes(page)}<img
+            src={logos[product]}
+            class={product}
+            alt=""
+          />{names[product]}{:else}{titles[page]}{/if}
+      </button>
+      {#if page === "history"}<small>
+          30 days
+        </small>{:else if page === "handoffs"}{#if recordDetail}<small>
+            Local only
+          </small>{:else}<aside>
+            <button
+              title="Refresh handoffs"
+              aria-label="Refresh handoffs"
+              on:click={() => handoffs.refresh()}
             >
-              {#each ["warn", "stop", "off"] as val}<option value={val}>
-                  {val}
-                </option>{/each}
+              <Icon name="refresh" />
+            </button>
+          </aside>{/if}{/if}
+    {/if}
+  </header>
+  <div class="scroll" bind:this={scroll} inert={!!dialog}>
+    <div class="content">
+      {#if error && !dialog}<p class="error" role="alert">{error}</p>{/if}
+      {#key page}
+        <div class="enter" class:inside={page !== "home" || welcome}>
+          {#if page === "home"}
+            {#if welcome}
+              <div class="welcome">
+                <img src={logo} width="46" alt="" />
+                <h1>No clients found</h1>
+                <p>
+                  Open a supported client and sign in, then check again.
+                  Monitoring works without hooks.
+                </p>
+                {#each clients as id}<button
+                    class="link"
+                    on:click={() => go("profile", id)}
+                  >
+                    <img src={logos[id]} class={id} alt="" />{names[id]}<small>
+                      Set up
+                    </small><Icon name="right" />
+                  </button>{/each}
+                <button
+                  class="primary"
+                  disabled={busy}
+                  on:click={() => act("refresh")}
+                >
+                  {busy ? "Checking…" : "Check again"}
+                </button>
+              </div>
+            {:else if !ready && !visible.length}<div class="group">
+                <div class="readings"><Meters sample={{}} /></div>
+              </div>
+            {:else}<Overview {data} {visible} {go} />{/if}
+          {:else if page === "history"}<History {data} {visible} bind:product />
+          {:else if page === "handoffs"}<Handoffs
+              bind:this={handoffs}
+              bind:count={recordCount}
+              bind:detail={recordDetail}
+              windows={data.windows}
+              bind:dropped
+              dismiss={pop}
+            />
+          {:else if page === "details"}<Details
+              s={current}
+              {product}
+              {go}
+              {busy}
+              {act}
+            />
+          {:else}<Settings
+              s={current}
+              {product}
+              {page}
+              {go}
+              {act}
+              {busy}
+              {data}
+              {mode}
+              {theme}
+              {setTheme}
+              {setMode}
+              {automatic}
+              {checking}
+              {available}
+              {updateMessage}
+              check={() => (available ? openDialog("update") : checkUpdates())}
+              setAutomatic={(value) => {
+                automatic = value;
+                localStorage.checkUpdates = String(value);
+              }}
+            />{/if}
+        </div>
+      {/key}
+    </div>
+  </div>
+  <footer inert={!!dialog}>
+    {#if page === "settings" || welcome}
+      <span>Climit {data.version}</span><button on:click={() => act("quit")}>
+        Quit Climit
+      </button>
+    {:else if page === "profile"}
+      <button
+        disabled={!current?.settings}
+        on:click={() => openDialog("integration")}
+      >
+        Integrations <Icon name="right" size={13} />
+      </button>
+      <button
+        disabled={busy || !current?.settings}
+        on:click={() => openDialog("defaults")}
+      >
+        Reset to defaults
+      </button>
+    {:else if page === "history"}
+      <span>Hourly samples</span><button
+        disabled={!visible.length}
+        on:click={() => go("details", product)}
+      >
+        View details
+      </button>
+    {:else if page === "handoffs"}
+      <span>
+        {recordDetail
+          ? "Local record"
+          : recordCount + " local record" + (recordCount === 1 ? "" : "s")}
+      </span><button on:click={() => open("home")}> Done </button>
+    {:else if page === "details"}
+      <button on:click={() => go("handoffs")}>Handoffs</button>
+      {#if current?.paused_until}<button on:click={() => act("pause_until", 0)}>
+          Resume
+        </button>
+      {:else if current?.settings}<button on:click={() => openDialog("pause")}>
+          Pause guard
+        </button>{/if}
+    {:else if busy || !ready}<span>Checking usage…</span>
+    {:else if alert === "paused"}
+      <span>Paused until {when(data[alertId]?.paused_until)}</span><button
+        on:click={() => act("pause_until", 0, alertId)}
+      >
+        Resume
+      </button>
+    {:else if alert && alert !== "off"}
+      <span class={alert}>{states[alert]}</span>
+      {#if alert === "stale"}<button
+          on:click={() => act("retry", true, alertId)}
+        >
+          Retry
+        </button>
+      {:else if alert === "handoff"}<button on:click={() => go("handoffs")}>
+          Handoffs
+        </button>
+      {:else}<button on:click={() => go("details", alertId)}>
+          Details
+        </button>{/if}
+    {:else if problemId}<span>{problem(data[problemId])}</span><button
+        on:click={() => go("details", problemId)}
+      >
+        Details
+      </button>
+    {:else}<span>
+        {thresholds.length === 1 && thresholds[0]
+          ? "Weekly stop · " + pct(thresholds[0])
+          : alert === "off"
+            ? "Guard off"
+            : "Limits by provider"}
+      </span>
+      <button disabled={!pauses.length} on:click={() => openDialog("pause")}>
+        <Icon name="pause" size={14} />Pause guard
+      </button>{/if}
+  </footer>
+  {#if dialog}
+    <button
+      class="shade"
+      aria-label="Close"
+      tabindex="-1"
+      on:click={closeDialog}
+    ></button>
+    <div
+      class="sheet enter"
+      role="dialog"
+      aria-modal="true"
+      aria-label={dialog}
+    >
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      {#if dialog === "update" && available}
+        <h3>Climit {available.version}</h3>
+        <p class="selectable" style="white-space:pre-wrap">
+          {available.notes || "A new version is available."}
+        </p>
+        <button class="primary" disabled={installing} on:click={installUpdate}>
+          {installing ? "Installing…" : "Update and restart"}
+        </button>
+      {:else if dialog === "pause"}
+        <h3>Pause guard</h3>
+        {#if pauses.length}
+          <p>Monitoring stays on.</p>
+          <label>
+            Provider<select bind:value={pauseFor}>
+              {#each pauses as id}<option value={id}>{names[id]}</option>{/each}
             </select>
           </label>
-        </section>
-      {:else}<p>{current?.error || "Loading…"}</p>{/if}
-      <section>
-        <label>
-          Launch at login<input
-            type="checkbox"
-            checked={data.autostart}
-            on:change={(e) => setting(e, "autostart")}
-          />
-        </label>
-        <label>
-          Theme<select
-            bind:value={theme}
-            on:change={(e) => (localStorage.theme = e.target.value)}
-          >
-            {#each ["system", "light", "dark"] as val}<option>
-                {val}
-              </option>{/each}
-          </select>
-        </label>
-        <label>
-          Menu bar<select
-            bind:value={mode}
-            on:change={(e) => act("mode", (localStorage.mode = e.target.value))}
-          >
-            {#each Object.entries( { max: "Highest usage", remaining: "Remaining", claude: "Claude", codex: "Codex", antigravity: "Antigravity", both: "All", icon: "Icon only" } ) as [val, title]}<option
-                value={val}
-              >
-                {title}
-              </option>{/each}
-          </select>
-        </label>
-      </section>
-    {/if}
+          {#each [[900, "15 minutes"], [3600, "1 hour"], [86400, "24 hours"]] as [duration, text]}
+            <button
+              class="link"
+              disabled={busy}
+              on:click={() =>
+                act(
+                  "pause_until",
+                  Math.floor(Date.now() / 1000) + duration,
+                  pauseFor,
+                )}
+            >
+              {text}<small>
+                Until {when(Date.now() / 1000 + duration, duration === 86400)}
+              </small><Icon name="right" />
+            </button>
+          {/each}
+          {#if data[pauseFor]?.paused_until}<button
+              class="link"
+              on:click={() => act("pause_until", 0, pauseFor)}
+            >
+              Resume
+            </button>{/if}
+        {:else}<p>No configured clients available.</p>{/if}
+      {:else if dialog === "integration"}
+        <Settings
+          s={current}
+          {product}
+          page="integration"
+          {go}
+          {act}
+          {busy}
+          {data}
+          {mode}
+          {theme}
+          {setTheme}
+          {setMode}
+        />
+      {:else}
+        <h3>Reset {names[product]}?</h3>
+        <p>
+          Restore the weekly guard, budget, notifications and handoff switch.
+          Keep hooks, pauses and saved records.
+        </p>
+        <button
+          class="primary"
+          disabled={busy}
+          on:click={() => act("defaults")}
+        >
+          Reset to defaults
+        </button>
+      {/if}
+      <button class="blue" disabled={installing} on:click={closeDialog}>
+        {dialog === "update"
+          ? "Later"
+          : dialog === "integration"
+            ? "Done"
+            : "Cancel"}
+      </button>
+    </div>
   {/if}
-</main>
-<footer>
-  <span>Climit {data.version || ""}</span><button on:click={() => act("quit")}>
-    Quit Climit
-  </button>
-</footer>
-
-<style>
-  :global(body) {
-    --bg: light-dark(#f3f5f3, #141917);
-    --card: light-dark(white, #202623);
-    --ink: light-dark(#162720, #eef5f1);
-    --sub: light-dark(#5d6e65, #a2b3aa);
-    --line: light-dark(#dce4df, #333f39);
-    --green: light-dark(#09815e, #78e0ae);
-    --accent: var(--green);
-    font:
-      13px -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
-    background: var(--bg);
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-  }
-  :global(#app) {
-    height: 100vh;
-    display: flex;
-    flex-direction: column;
-  }
-  header,
-  footer,
-  .row,
-  label,
-  nav,
-  strong {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  header {
-    padding: 14px 17px 10px;
-    font-size: 19px;
-    font-weight: 650;
-    letter-spacing: -0.6px;
-  }
-  .space {
-    flex: 1;
-  }
-  button,
-  select,
-  input {
-    font: inherit;
-    color: inherit;
-    background: var(--bg);
-    border: none;
-    border-radius: 7px;
-    padding: 5px 9px;
-    cursor: pointer;
-  }
-  button:hover,
-  select:hover {
-    background: var(--line);
-  }
-  nav {
-    margin: 0 16px 10px;
-    padding: 3px;
-    gap: 3px;
-    background: var(--line);
-    border-radius: 10px;
-  }
-  nav button {
-    flex: 1;
-    background: none;
-    color: var(--sub);
-    font-weight: 550;
-    padding: 7px;
-  }
-  .chosen {
-    background: var(--card);
-    color: var(--ink);
-    box-shadow: 0 1px 3px #0001;
-  }
-  main {
-    flex: 1;
-    overflow: auto;
-    padding: 1px 15px;
-  }
-  main nav {
-    margin: 0 0 10px;
-  }
-  section {
-    padding: 15px 15px;
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 15px;
-    margin-bottom: 10px;
-  }
-  .row {
-    margin: 11px 0 6px;
-  }
-  .row:first-child {
-    margin: 0 0 12px;
-  }
-  strong {
-    font-size: 15px;
-    letter-spacing: -0.3px;
-  }
-  i {
-    border-radius: 50%;
-    width: 8px;
-    height: 8px;
-    background: var(--accent);
-  }
-  small {
-    font-size: 11px;
-    font-weight: 600;
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    color: var(--accent);
-    padding: 4px 8px;
-    border-radius: 20px;
-  }
-  span,
-  p,
-  .muted,
-  .note,
-  footer {
-    font-size: 12px;
-    color: var(--sub);
-  }
-  p {
-    line-height: 1.45;
-  }
-  .note {
-    font-size: 11px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .track {
-    background: var(--line);
-    height: 7px;
-    border-radius: 4px;
-    position: relative;
-  }
-  .track div {
-    height: 100%;
-    border-radius: 4px;
-    background: var(--accent);
-  }
-  em {
-    position: absolute;
-    background: var(--ink);
-    width: 2px;
-    height: 11px;
-    top: -2px;
-  }
-  .handoff,
-  .warn,
-  .pace {
-    --accent: light-dark(#b56109, #ffbe76);
-  }
-  .stop,
-  .pacestop,
-  .error {
-    --accent: light-dark(#c63f30, #ff8e83);
-  }
-  .error {
-    color: var(--accent);
-  }
-  .unknown,
-  .paused,
-  .stale,
-  .off {
-    --accent: var(--sub);
-  }
-  label {
-    min-height: 34px;
-  }
-  input {
-    width: 53px;
-    accent-color: var(--green);
-  }
-  input[type="checkbox"] {
-    width: 17px;
-    height: 17px;
-  }
-  footer {
-    padding: 5px 16px 9px;
-  }
-</style>
+  {#if feedback}<div class="feedback" role="status">{feedback}</div>{/if}
+</div>

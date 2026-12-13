@@ -2,11 +2,11 @@
 
 Climit monitors subscription usage for Claude Code, Codex and Google Antigravity. Use the CLI on its own or the macOS menu bar and Windows tray app. Optional hooks can warn, request a handoff and enforce a budget. They keep working when the app closes. No Climit account, server, additional model or orchestrator is required.
 
-<img src="docs/overview.png" width="376" alt="Climit overview showing weekly and five-hour usage with example data">
+<img src="docs/overview.png" width="340" alt="Climit overview showing weekly and five-hour usage with example data">
 
-## 1.0.0 · local build
+## Platforms
 
-The desktop app and CLI use the same Rust library. Hook installation is optional. The screenshot uses sample data. This repository does not ship a signed public release yet.
+The desktop app and CLI use the same Rust library. Hook installation is optional. The screenshot uses sample data.
 
 | Platform | What to use |
 | --- | --- |
@@ -14,6 +14,43 @@ The desktop app and CLI use the same Rust library. Hook installation is optional
 | Windows x64 | Preview. Native tray app and CLI. Installed runtime verification is pending. |
 | Linux | Rust CLI |
 | WSL 2 | Run the CLI in the same distribution as the client. The native Windows app reads Windows profiles. |
+
+## Install and update
+
+The download instructions apply once a stable [GitHub Release](https://github.com/anton-chernokulskyi/climit/releases) is available. Until then use the source build below. Choose one installation method. Hook installation is always optional.
+
+**Desktop.** On macOS open the Universal DMG, drag Climit into Applications and start it there. On Windows use the x64 setup EXE. The Mac app is ad-hoc signed with no Apple notarization. Windows builds lack Authenticode. OS security checks may warn or block installation. If you cannot verify a download, build from reviewed source. Do not disable system security checks.
+
+In a direct desktop installation choose Settings → Check for updates. Daily checks are opt-in. The app contacts GitHub for the stable release manifest and installs only after confirmation and Tauri signature verification. Source and Homebrew installations use their own update method.
+
+**Homebrew.** After the first stable [tap](https://github.com/anton-chernokulskyi/homebrew-tap) sync, choose the app with its CLI or the standalone CLI. Both provide the same command.
+
+```sh
+brew install --cask anton-chernokulskyi/tap/climit
+# OR
+brew install anton-chernokulskyi/tap/climit-cli
+```
+
+Use `brew upgrade --cask climit` or `brew upgrade climit-cli`. Before removal disable launch at login and uninstall the integrations you enabled. Then use `brew uninstall --cask climit` or `brew uninstall climit-cli`.
+
+**Standalone CLI on macOS and Linux.** Download and review the installer from a trusted checkout. It needs curl, OpenSSL and tar. It verifies the signed manifest and archive digest, installs in `~/.local/bin` without sudo and leaves shell profiles alone. Add that directory to PATH if needed.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/anton-chernokulskyi/climit/main/install-cli.sh -o install-cli.sh
+# Review the script before running it
+sh install-cli.sh
+```
+
+Use `sh install-cli.sh --upgrade` for a managed binary. After removing any hooks, run `sh install-cli.sh --uninstall`. Handoffs, settings and history remain. A standalone Windows CLI ZIP is available in Releases.
+
+**Verify manual downloads.** Obtain the public key from a trusted copy of the source. Download SHA256SUMS and SHA256SUMS.sig alongside the asset. Check the signature before comparing the SHA-256 of your download with its matching line.
+
+```sh
+openssl dgst -sha256 -verify release/checksums.pem -signature SHA256SUMS.sig SHA256SUMS
+openssl dgst -sha256 Climit-1.0.0-macOS-universal.dmg
+```
+
+See [changes](CHANGELOG.md), [contributing](CONTRIBUTING.md) and [publishing](docs/releases.md).
 
 ## Build
 
@@ -34,11 +71,21 @@ On macOS and Linux, `sh install.sh` in a checkout installs the standalone CLI to
 For monitoring alone, leave hooks uninstalled. Installing a hook enables warnings, quota enforcement and automatic handoff by default. Automatic checkpoints can include the project path, branch, commit and changed filenames. To keep only the stop, set `handoff off` and `warnings off` for the chosen client before installing its hook. [Handoff settings](docs/handoff.md) explain how to omit filenames or use your own instructions.
 
 1. Install the desktop app in its final location. Hook commands contain the full path of its bundled CLI.
-2. Sign in to Claude Code, Codex or Antigravity. For Antigravity, sign in to the same account in the app and in `agy`. After the first reply, check **Overview**. The vertical tick is your weekly stop. Click the tray icon to reopen the panel.
-3. In **Settings**, choose the client. Install the tool hook or terminal status line separately. Existing status lines are kept. Restart the client. In Codex, trust the new hook in `/hooks`.
-4. Set the weekly stop, warning gap and daily budget. Defaults are 90%, 10 percentage points and a warning after a 5-point daily overrun. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
+2. Sign in to Claude Code, Codex or Antigravity. For Antigravity, sign in to the same account in the app and in `agy`. After the first reply, check **Overview**. Click the menu bar or tray icon to reopen the panel.
+3. In **Settings**, choose the client and open **Integrations**. Install the tool hook or terminal status line separately. Existing status lines are kept. Restart the client. In Codex, trust the new hook in `/hooks`.
+4. Set the weekly stop, warning threshold and daily budget. Defaults are 90%, 10 percentage points and a warning after a 5-point daily overrun. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
 
 Before moving or deleting the app, remove its integrations from Settings and disable launch at login. Local settings and history remain. Choose a single executable for each integration. A combined install checks both integrations before writing. If a custom status line is present, install only the hook.
+
+## Desktop panel
+
+Overview shows the windows reported by each provider or pool. A weekly-only plan has one rail. A missing window is never treated as zero. A valid cached reading may remain visible during a partial update.
+
+The C fills with the highest fresh usage percentage across weekly, five-hour and available model quotas. For example, 55% weekly and 92% over five hours fills the C to 92%. Hover for the source. The horizontal line turns amber for a warning or handoff and red for a stop. The highest percentage and the most urgent guard decision can come from different windows. Only installed hooks can block new tool calls. Work already running may continue.
+
+Choose a provider in Settings to limit the indicator to that client. The panel follows the system theme unless you select Light or Dark. On macOS, Remaining changes the number beside the icon. The C always represents usage.
+
+Right-click the icon for quick actions. Escape closes a sheet, goes back or hides the panel. History separates Antigravity pools. Open **Handoffs** to see all local records, newest first. Search by project, branch or session, filter by provider or worktree, or drop a project folder to narrow the list. Use `climit handoff list --all` for JSON. Review saved summaries before copying them. A technical snapshot alone has no summary to copy.
 
 ## CLI
 
@@ -99,7 +146,7 @@ climit agy history
 climit agy forecast
 ```
 
-On Google AI Pro, Gemini and Claude/GPT have separate weekly and five-hour pools. Climit shows **used** percentages, calculated from Google's remaining fractions. Overview and JSON expose both groups. The tray and top-level JSON summary use the pool with the highest weekly usage. History and forecasts are keyed by pool. Count-based balances remain in JSON under `groups[].buckets`. Missing reset times disable the daily budget and forecast for that window.
+On Google AI Pro, Gemini and Claude/GPT have separate weekly and five-hour pools. Climit shows **used** percentages, calculated from Google's remaining fractions. Overview and JSON expose both groups. The top-level JSON summary uses the pool with the highest weekly usage. The tray compares both windows across both pools. History and forecasts are keyed by pool. Count-based balances remain in JSON under `groups[].buckets`. Missing reset times disable the daily budget and forecast for that window.
 
 Both pools share Antigravity settings, independent from Anthropic and OpenAI subscriptions. `climit agy install hook` adds a named entry to `~/.gemini/config/hooks.json` for both Antigravity App and CLI. `PreInvocation` checks the current model before generation. Gemini and Orchestrator use the Gemini pool, Claude and GPT use the third-party pool. Only complete model name tokens identify a pool. Conflicting model families or conflicting percentage buckets are treated as unknown. Disabled buckets and raw counts do not select a pool, even when the group name matches. An empty group list fails a forced refresh. Unknown models, failed refreshes and stale usage cannot stop a turn. Inspect the result with `/hooks` in agy. See [Google's hooks documentation](https://antigravity.google/docs/hooks/).
 

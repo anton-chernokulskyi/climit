@@ -2,6 +2,12 @@
 
 The native Rust CLI can pass work between providers without a service, additional model calls or an orchestrator plugin.
 
+## Find a handoff
+
+Open **Handoffs** in the panel for a chronological journal across local worktrees. Use the project and provider filters or search by path, branch, session fingerprint or record ID. A session can have several records. A short fingerprint identifies the session in the list. Open a row for its full path and ID. **Summary requested** means Climit recorded a request without a readable summary. **Snapshot only** has technical information. **Copy summary** copies only saved Markdown. **Show in Finder** or **Show in Explorer** opens the local record folder.
+
+Run `climit handoff list --all` from any directory for a compact JSON array. Use `climit codex handoff list --all` to select one provider. The list excludes summary text and changed paths. The core validates local Markdown for the ready flag. The panel loads text on selection. A renamed or removed project keeps its original path in the journal. Project-specific list, show, save and export commands stay scoped to the current worktree.
+
 ## Try it manually
 
 Run from the working directory. Manual handoffs work without a running desktop app, usage data or installed hooks.

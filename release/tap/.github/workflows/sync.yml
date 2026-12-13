@@ -1,0 +1,33 @@
+name: Sync signed stable release
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: refresh-tap
+jobs:
+  sync:
+    if: github.repository == 'anton-chernokulskyi/homebrew-tap' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          status=$(curl -sS -o /dev/null -w '%{http_code}' https://api.github.com/repos/anton-chernokulskyi/climit/releases/latest)
+          if [ "$status" = 404 ]; then
+            echo "No published stable release yet."
+            exit 0
+          fi
+          test "$status" = 200
+          base=https://github.com/anton-chernokulskyi/climit/releases/latest/download
+          for file in SHA256SUMS SHA256SUMS.sig; do
+            curl --proto '=https' --proto-redir '=https' -fsSL "$base/$file" -o "$RUNNER_TEMP/$file"
+          done
+          ruby update.rb "$RUNNER_TEMP"
+          ruby -c Casks/climit.rb
+          ruby -c Formula/climit-cli.rb
+          git add Casks/climit.rb Formula/climit-cli.rb
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Update Climit from verified release'
+            git push origin HEAD:main
+          fi

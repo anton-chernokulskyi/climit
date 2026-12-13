@@ -1,0 +1,95 @@
+name: Prepare release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version in VERSION (without v)
+        required: true
+      revision:
+        description: Exact main commit
+        required: true
+permissions:
+  contents: read
+concurrency: climit-release
+jobs:
+  guard:
+    if: github.ref == 'refs/heads/main' && inputs.revision == github.sha && github.repository == 'anton-chernokulskyi/climit'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node release/version.mjs check "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - run: |
+          git fetch origin --tags
+          ! git rev-parse --verify "refs/tags/v$(cat VERSION)"
+  test:
+    needs: guard
+    uses: ./.github/workflows/test.yml
+  package:
+    needs: test
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      CLIMIT_CHANNEL: direct
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: runner.os != 'Linux'
+        run: npm ci
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm run desktop -- --target universal-apple-darwin --no-bundle
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CLIMIT_RUNNER: ${{ runner.environment }}
+        run: |
+          npm run desktop -- --bundles nsis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/windows.ps1
+      - if: runner.os == 'Linux'
+        run: cargo build --locked --release --bin climit
+      - run: node release/package.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.os }}
+          path: packages/*
+          if-no-files-found: error
+  draft:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+      - name: Sign and verify all assets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          CHECKSUMS_PRIVATE_KEY: ${{ secrets.CHECKSUMS_PRIVATE_KEY }}
+        run: node release/sign.mjs
+      - name: Create draft for manual review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          args=()
+          if [[ "$version" == *-* ]]; then args+=(--prerelease); fi
+          node -p "require('./packages/latest.json').notes" > notes.txt
+          gh release create "v$version" --target "$GITHUB_SHA" --draft "${args[@]}" --title "Climit $version" --notes-file notes.txt packages/*

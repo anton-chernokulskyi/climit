@@ -1,5 +1,5 @@
 name: test
-on: [push, pull_request, workflow_dispatch]
+on: [push, pull_request, workflow_dispatch, workflow_call]
 jobs:
   native:
     strategy:
@@ -17,22 +17,24 @@ jobs:
         shell: bash
         run: |
           git rev-parse HEAD > REVISION.txt
-          git rev-parse HEAD^{tree} >> REVISION.txt
+          git rev-parse "HEAD^{tree}" >> REVISION.txt
           git ls-files >> REVISION.txt
       - run: cargo fmt --check
       - if: runner.os == 'Linux'
         run: |
-          shellcheck install.sh tests/run.sh
+          shellcheck install.sh install-cli.sh tests/run.sh
+          npm run version:check
           sh tests/run.sh
           TEST_SHELL=dash dash tests/run.sh
       - uses: actions/setup-node@v4
-        if: runner.os != 'Linux'
         with:
           node-version: 24
           cache: npm
-      - if: runner.os != 'Linux'
-        run: npm ci
+      - run: npm ci
+      - if: runner.os == 'Linux'
+        run: node tests/release.mjs
       - if: runner.os == 'Windows'
+        shell: pwsh
         env:
           CLIMIT_RUNNER: ${{ runner.environment }}
         run: |
@@ -58,6 +60,8 @@ jobs:
             codesign --verify --deep --strict "$copy"
             node tests/smoke.mjs "$copy/Contents/MacOS/climit-desktop"
           done
+      - if: runner.os != 'Linux'
+        run: cargo test --locked --features desktop --bin climit-desktop
       - if: runner.os != 'Linux'
         run: cargo clippy --locked --features desktop --all-targets -- -D warnings
       - name: Hash release artifacts

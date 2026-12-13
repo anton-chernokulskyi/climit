@@ -1822,3 +1822,82 @@ fn agy_source_error_reaches_both_cards_and_clears_after_recovery() {
         .iter()
         .all(|g| g["error"].is_null()));
 }
+
+#[test]
+fn journal_keeps_parallel_agents_and_worktrees_distinct() {
+    let e = Env::new();
+    let base = e.0.path().canonicalize().unwrap();
+    let custom = base.join("custom output");
+    climit::write(
+        &base.join("store/config.json"),
+        &json!({"handoff":{"output_dir":custom}}),
+    )
+    .unwrap();
+    e.sample(86, 0, now() + 3600);
+    for parent in ["one", "two"] {
+        let dir = base.join(parent).join("project");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        for agent in ["first", "second"] {
+            let response = e.run(
+                "codex hook",
+                json!({"cwd":dir,"session_id":"shared","agent_id":agent}),
+            );
+            assert!(response.contains("handoff requested"));
+        }
+    }
+    assert!(e.records().is_empty());
+    let all = || serde_json::from_str::<Vec<V>>(&e.cmd("handoff list --all")).unwrap();
+    let rows = all();
+    assert_eq!(rows.len(), 4);
+    assert!(rows
+        .windows(2)
+        .all(|p| p[0]["created_at"].as_i64() >= p[1]["created_at"].as_i64()));
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["session"].as_str().unwrap())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        4
+    );
+    assert!(rows.iter().all(|r| r["ready"] == false
+        && r.get("changes").is_none()
+        && r.get("summary_path").is_none()));
+    assert_eq!(e.cmd("claude handoff list --all").trim(), "[]");
+    e.fails("handoff list --unknown");
+    fs::rename(base.join("one"), base.join("moved")).unwrap();
+    assert_eq!(all(), rows);
+    let dir = walkdir::WalkDir::new(&custom)
+        .into_iter()
+        .flatten()
+        .find(|f| f.file_name() == "snapshot.json")
+        .unwrap()
+        .into_path();
+    let mut item = climit::read(&dir).unwrap();
+    item["project"] = json!(base.join("bogus"));
+    climit::write(&dir, &item).unwrap();
+    assert_eq!(all().len(), 3);
+    fs::write(&dir, "{").unwrap();
+    assert_eq!(all().len(), 3);
+}
+
+#[test]
+fn weekly_only_plan_ignores_the_previous_short_window() {
+    for week in [12, 95] {
+        let e = Env::new();
+        let t = now();
+        e.rollout(&[
+            quota_line(t - 5, json!("old"), 300, 99),
+            quota_line(t - 1, json!("new"), 10080, week),
+        ]);
+        let reply = e.hook("weekly");
+        if week < 90 {
+            assert!(reply.is_empty())
+        } else {
+            let decision: V = serde_json::from_str(&reply).unwrap();
+            assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+        }
+        assert!(e.get()["five_hour"].is_null());
+        let text = e.cmd("codex status");
+        assert!(text.contains(&format!("week {week}%")) && !text.contains("5h"));
+    }
+}

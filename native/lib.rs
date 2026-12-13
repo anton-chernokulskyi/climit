@@ -130,13 +130,16 @@ impl Profile {
             .retain(|key, _| matches!(key.as_str(), "enabled" | "gap" | "five_hour_at"));
         Ok(settings)
     }
-    fn read_config(&self, hook: bool) -> Result<V> {
-        self.check_paths()?;
-        let mut c = json!({
+    fn defaults() -> V {
+        json!({
             "stop":90, "warn_gap":10, "handoff":{"enabled":true,"gap":5},
             "enabled":true, "pause_until":0, "pace":"warn", "pace_slack":5,
             "notify":true, "history":true,  "warnings":true
-        });
+        })
+    }
+    fn read_config(&self, hook: bool) -> Result<V> {
+        self.check_paths()?;
+        let mut c = Self::defaults();
         let data = integration::load_json(&self.cfg, !hook)?.1;
         c.as_object_mut().unwrap().extend(
             data.as_object()
@@ -195,6 +198,24 @@ impl Profile {
             "Invalid setting: {key}"
         );
         Ok(())
+    }
+    /// Reset only the controls exposed by the profile screen, in one write.
+    pub fn reset_controls(&self) -> Result<()> {
+        let _guard = self.lock("settings.lock")?;
+        let mut c = self.read_config(false)?;
+        let defaults = Self::defaults();
+        for key in [
+            "stop",
+            "enabled",
+            "warn_gap",
+            "pace",
+            "pace_slack",
+            "notify",
+        ] {
+            c[key] = defaults[key].clone();
+        }
+        c["handoff"]["enabled"] = defaults["handoff"]["enabled"].clone();
+        write(&self.cfg, &c)
     }
     pub fn adjust_stop(&self, delta: i64) -> Result<()> {
         let _guard = self.lock("settings.lock")?;
@@ -344,6 +365,29 @@ fn epoch(v: &V) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reset_keeps_pauses_and_external_options() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let profile = Profile {
+            name: "codex",
+            cfg: dir.join("config.json"),
+            root: dir.clone(),
+            usage: dir.join("usage.json"),
+            dir,
+        };
+        write(&profile.cfg, &json!({"pause_until":1234,"stop":82,"history":false,"extra":42,"handoff":{"enabled":false,"gap":7,"custom":true}})).unwrap();
+        profile.reset_controls().unwrap();
+        let saved = read(&profile.cfg).unwrap();
+        assert_eq!(saved["stop"], 90);
+        assert_eq!(saved["pause_until"], 1234);
+        assert_eq!(saved["extra"], 42);
+        assert_eq!(saved["history"], false);
+        assert_eq!(
+            saved["handoff"],
+            json!({"enabled":true,"gap":7,"custom":true})
+        );
+    }
     #[test]
     fn api_and_model() {
         let u = providers::api_usage(
