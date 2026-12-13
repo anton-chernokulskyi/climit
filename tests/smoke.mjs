@@ -66,9 +66,14 @@ try {
   writeFileSync(usage,low);
   run("codex","uninstall","hook");
   assert.deepEqual(JSON.parse(readFileSync(hooks)),foreign);
-  for (const damaged of [null, "{", '{"hooks":42}']) {
+  for (const [damaged, unavailable] of [[null, false], [null, true], [null, false], ["{", false], ['{"hooks":42}', false]]) {
+    writeFileSync(join(agy, "refresh.json"), JSON.stringify({
+      checked: t, error: unavailable ? "Fixture unavailable" : undefined,
+    }));
+    if (damaged) writeFileSync(join(env.CODEX_HOME, "config.toml"), 'broken = "FIXTURE_PRIVATE" extra');
     if (damaged) writeFileSync(hooks, damaged);
     const args = ["--smoke-test"];
+    if (unavailable) args.push("--expect-source-error");
     if (damaged) args.push("--expect-hook-error");
     const output = spawnSync(process.argv[2], args, {
       env,
@@ -78,7 +83,7 @@ try {
     if (output.error) throw output.error;
     assert.equal(output.status, 32, output.stderr);
     if (damaged) assert.equal(readFileSync(hooks, "utf8"), damaged);
-    console.log("Climit webview received fixture data, damaged hooks =",damaged);
+    console.log("Climit webview OK", { damaged, unavailable });
   }
 } finally {
   rmSync(root, { recursive: true, force: true });

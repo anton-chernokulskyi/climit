@@ -307,9 +307,12 @@ fn old_agy_tool_hook_is_inert() {
 
 impl Env {
     fn sample(&self, week: i32, short: i32, reset: i64) {
+        self.sample_with_resets(week, short, reset, now() + 3600)
+    }
+    fn sample_with_resets(&self, week: i32, short: i32, reset: i64, short_reset: i64) {
         let dir = self.0.path().join("codex with spaces/climit");
         climit::write(&dir.join("refresh.json"), &json!({"checked":now()})).unwrap();
-        climit::write(&dir.join("usage.json"),&json!({"at":now(),"seven_day":{"used_percentage":week,"resets_at":reset},"five_hour":{"used_percentage":short,"resets_at":now()+3600}})).unwrap()
+        climit::write(&dir.join("usage.json"),&json!({"at":now(),"seven_day":{"used_percentage":week,"resets_at":reset},"five_hour":{"used_percentage":short,"resets_at":short_reset}})).unwrap()
     }
     fn hook(&self, id: &str) -> String {
         self.run(
@@ -430,7 +433,7 @@ fn callbacks_receive_clean_data_and_legacy_actions_are_inert() {
     climit::write(&root.join("store/config.json"),&json!({"events":{"on_warning":script,"on_handoff":script,"on_stop":script,"on_reset":script},"handoff":{"command":script}})).unwrap();
     let t = now() + 86400;
     for n in [81, 86, 86, 92] {
-        p.sample(n, if n == 86 { 95 } else { 0 }, t);
+        p.sample_with_resets(n, if n == 86 { 95 } else { 0 }, t, t - 82800);
         p.hook("second");
     }
     assert!(p.records().iter().all(|r| r["ready"] == false));
@@ -1656,4 +1659,166 @@ fn old_model_hint_expires_without_disabling_the_aggregate_stop() {
     assert!(!check());
     write_usage(96);
     assert!(check());
+}
+
+impl Env {
+    fn claude_fixture(&self, week: i64) -> std::path::PathBuf {
+        let root = self.0.path().join("claude");
+        let t = now();
+        climit::write(
+            &root.join("usage-guard/refresh.json"),
+            &json!({"retry":t+86400}),
+        )
+        .unwrap();
+        climit::write(&root.join("usage.json"),&json!({"at":t-15,"seven_day":{"used_percentage":week,"resets_at":t+600},"five_hour":{"used_percentage":95,"resets_at":t+300}})).unwrap();
+        root
+    }
+}
+#[test]
+fn expired_or_older_status_updates_never_replace_live_windows() {
+    for old in [5, 95] {
+        let e = Env::new();
+        let root = e.claude_fixture(old);
+        let before = fs::read(root.join("usage.json")).unwrap();
+        for update in [
+            json!({"used_percentage":100-old,"resets_at":now()-1}),
+            json!({"used_percentage":100-old,"observed_at":now()-120}),
+            json!({"used_percentage":100-old,"observed_at":"oops"}),
+        ] {
+            e.run(
+                "claude statusline",
+                json!({"rate_limits":{"seven_day":update}}),
+            );
+            assert_eq!(e.cmd("claude hook").contains("deny"), old >= 90);
+            assert_eq!(fs::read(root.join("usage.json")).unwrap(), before);
+        }
+    }
+}
+#[test]
+fn partial_claude_updates_keep_independent_clocks() {
+    let e = Env::new();
+    let root = e.claude_fixture(5);
+    let path = root.join("usage.json");
+    let original = climit::read(&path).unwrap();
+    e.run(
+        "claude statusline",
+        json!({"rate_limits":{"seven_day":{"used_percentage":7}}}),
+    );
+    let v = climit::read(&path).unwrap();
+    assert_eq!(
+        v["five_hour"]["observed_at"].as_i64(),
+        original["at"].as_i64()
+    );
+    assert!(e.cmd("claude hook").contains("summary.md"));
+    e.run(
+        "claude statusline",
+        json!({"rate_limits":{"five_hour":{"used_percentage":2}}}),
+    );
+    assert!(e.cmd("claude hook").is_empty());
+    assert_eq!(
+        climit::read(&path).unwrap()["seven_day"]["used_percentage"],
+        7.
+    );
+    let mut stale = v;
+    stale["five_hour"]["observed_at"] = json!(now() - 3600);
+    climit::write(&path, &stale).unwrap();
+    e.run(
+        "claude statusline",
+        json!({"rate_limits":{"seven_day":{"used_percentage":5}}}),
+    );
+    assert!(e.cmd("claude hook").is_empty());
+}
+#[test]
+fn optional_config_errors_do_not_block_claude_measurements() {
+    for (old, new) in [(5, 98), (98, 5)] {
+        let e = Env::new();
+        let root = e.claude_fixture(old);
+        let cfg = root.join("usage-guard").join("config.json");
+        fs::write(&cfg, r#"{"history":"off"}"#).unwrap();
+        e.run("claude statusline",json!({"rate_limits":{"seven_day":{"used_percentage":new},"five_hour":{"used_percentage":5}}}));
+        assert_eq!(e.cmd("claude hook").contains("deny"), new >= 90);
+        assert_eq!(fs::read_to_string(cfg).unwrap(), r#"{"history":"off"}"#);
+    }
+}
+#[test]
+fn reset_rounding_is_not_a_new_handoff() {
+    let e = Env::new();
+    let t = now();
+    let dir = e.0.path().join("codex with spaces/climit");
+    for (offset, usage, ask) in [
+        (0, 91, true),
+        (0, 91, false),
+        (1, 91, false),
+        (2, 91, false),
+        (-1, 91, false),
+        (0, 5, false),
+        (18000, 91, true),
+    ] {
+        climit::write(&dir.join("usage.json"),&json!({"at":t,"seven_day":{"used_percentage":1},"five_hour":{"used_percentage":usage,"resets_at":t+3600+offset}})).unwrap();
+        assert_eq!(e.hook("rounding").contains("summary.md"), ask);
+    }
+    assert_eq!(e.records().len(), 2);
+}
+#[test]
+fn diagnostics_never_quote_user_toml() {
+    let e = Env::new();
+    let dir = e.0.path().join("codex with spaces");
+    fs::create_dir_all(&dir).unwrap();
+    let raw = "title='a'\nbroken = \"FIXTURE_PRIVATE\" extra";
+    fs::write(dir.join("config.toml"), raw).unwrap();
+    for cmd in [
+        "codex doctor",
+        "codex install status",
+        "codex migrate status",
+    ] {
+        let out = e.output(cmd, json!({}));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!format!("{stdout}{stderr}").contains("FIXTURE_PRIVATE"));
+        if cmd.ends_with("doctor") {
+            let doc: V = serde_json::from_str(&stdout).unwrap();
+            assert!(doc["integration"]["status"].is_null());
+            assert!(doc["integration"]["errors"]["status"]
+                .as_str()
+                .unwrap()
+                .contains("line 2"));
+        } else {
+            assert!(!out.status.success());
+        }
+    }
+    assert_eq!(fs::read_to_string(dir.join("config.toml")).unwrap(), raw);
+}
+#[test]
+fn diagnostic_settings_and_hook_conflicts_do_not_echo_private_values() {
+    let e = Env::new();
+    let dir = e.0.path().join("codex with spaces");
+    let file = dir.join("climit").join("config.json");
+    climit::write(
+        &file,
+        &json!({"foreign":"FIXTURE_PRIVATE","handoff":{"custom":"FIXTURE_PRIVATE"}}),
+    )
+    .unwrap();
+    climit::write(&dir.join("hooks.json"),&json!({"hooks":{"PreToolUse":[{"hooks":[{"command":"'FIXTURE_PRIVATE/climit' codex hook"}]}]}})).unwrap();
+    for cmd in ["codex doctor", "codex json"] {
+        assert!(!e.cmd(cmd).contains("FIXTURE_PRIVATE"));
+    }
+    assert_eq!(climit::read(&file).unwrap()["foreign"], "FIXTURE_PRIVATE");
+}
+#[test]
+fn agy_source_error_reaches_both_cards_and_clears_after_recovery() {
+    let e = Env::new();
+    e.agy(0);
+    e.fails("agy refresh");
+    let s: V = serde_json::from_str(&e.cmd("agy json")).unwrap();
+    for g in s["groups"].as_array().unwrap() {
+        assert_eq!(g["error"], s["error"]);
+        assert_eq!(g["blocked"], false);
+    }
+    e.agy(0);
+    let recovered: V = serde_json::from_str(&e.cmd("agy json")).unwrap();
+    assert!(recovered["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|g| g["error"].is_null()));
 }

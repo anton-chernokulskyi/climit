@@ -206,10 +206,13 @@ fn main() -> Result<()> {
     Ok(())
 }
 fn show(s: &Value) {
+    show_with_parent(s, &Value::Null)
+}
+fn show_with_parent(s: &Value, parent_error: &Value) {
     if let Some(groups) = s["groups"].as_array() {
         println!("Antigravity · agy");
         for g in groups {
-            show(g)
+            show_with_parent(g, &s["error"])
         }
         if let Some(e) = s["error"].as_str() {
             eprintln!("{e}")
@@ -240,7 +243,7 @@ fn show(s: &Value) {
         pct(&s["five_hour"]["used_percentage"]),
         pct(&s["stop"])
     );
-    if let Some(e) = s["error"].as_str() {
+    if let Some(e) = s["error"].as_str().filter(|_| &s["error"] != parent_error) {
         eprintln!("{e}")
     }
 }

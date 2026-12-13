@@ -48,7 +48,16 @@ jobs:
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           node tests/smoke.mjs "$app/Contents/MacOS/climit-desktop"
-          ditto -c -k --keepParent "$app" target/release/bundle/Climit-macOS.zip
+          archive=target/release/bundle/Climit-macOS.zip
+          ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$archive"
+          unpack=$(mktemp -d)
+          ditto -x -k "$archive" "$unpack/ditto"
+          unzip -q "$archive" -d "$unpack/unzip"
+          for method in ditto unzip; do
+            copy="$unpack/$method/Climit.app"
+            codesign --verify --deep --strict "$copy"
+            node tests/smoke.mjs "$copy/Contents/MacOS/climit-desktop"
+          done
       - if: runner.os != 'Linux'
         run: cargo clippy --locked --features desktop --all-targets -- -D warnings
       - name: Hash release artifacts
@@ -61,7 +70,7 @@ jobs:
           esac
       - uses: actions/upload-artifact@v4
         with:
-          name: climit-${{ runner.os }}-${{ runner.arch }}
+          name: climit-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           if-no-files-found: error
           path: |
             REVISION.txt

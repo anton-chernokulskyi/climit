@@ -209,7 +209,7 @@ impl Profile {
                         if let Some(cmd) = h["command"].as_str() {
                             ensure!(
                                 candidate == &entry || !other_guard(cmd, self.name),
-                                "Review the existing guard before reinstalling: {cmd}"
+                                "Review the existing guard before reinstalling"
                             );
                         }
                     }
@@ -225,7 +225,7 @@ impl Profile {
         if !path.is_file() {
             return Ok(false);
         }
-        let doc = fs::read_to_string(path)?.parse::<DocumentMut>()?;
+        let doc = parse_toml(&fs::read_to_string(path)?)?;
         Ok(read(&self.dir.join("native-status.json"))? == true && owns_line(&doc))
     }
     pub fn installed(&self, exe: &Path) -> V {
@@ -408,7 +408,7 @@ impl Profile {
         }
         let before = bytes(&p)?;
         let text = std::str::from_utf8(before.as_deref().unwrap_or_default())?;
-        let mut doc = text.parse::<DocumentMut>()?;
+        let mut doc = parse_toml(text)?;
         let current = doc.get("tui").and_then(|t| t.get("status_line"));
         let matches = owns_line(&doc);
         if migrate {
@@ -474,6 +474,25 @@ fn owns_line(doc: &DocumentMut) -> bool {
         && value.as_array().is_some_and(|a| {
             !a.to_string().contains('#') && a.iter().map(|x| x.as_str()).eq(FIELDS.map(Some))
         })
+}
+
+// The TOML parser's Display includes the offending source line and
+// sometimes values in the message. Keep neither in the error chain.
+fn parse_toml(text: &str) -> Result<DocumentMut> {
+    text.parse::<DocumentMut>().map_err(|error| {
+        let Some(span) = error.span() else {
+            return anyhow::anyhow!("Invalid TOML in config.toml");
+        };
+        let prefix = text.get(..span.start).unwrap_or_default();
+        let line = 1 + prefix.bytes().filter(|b| *b == b'\n').count();
+        let column = 1 + prefix
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count();
+        anyhow::anyhow!("Invalid TOML in config.toml at line {line}, column {column}")
+    })
 }
 
 fn validate_hooks(data: &V) -> Result<()> {

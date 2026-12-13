@@ -212,6 +212,7 @@ fn snapshot(app: AppHandle, history: bool) -> V {
     v["version"] = json!(VERSION);
     if std::env::args().any(|a| a == "--smoke-test") {
         v["smoke"] = json!(true);
+        v["expect_source_error"] = json!(std::env::args().any(|a| a == "--expect-source-error"));
         v["expect_hook_error"] = json!(std::env::args().any(|a| a == "--expect-hook-error"));
     }
     v

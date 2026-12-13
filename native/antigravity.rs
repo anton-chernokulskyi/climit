@@ -157,6 +157,9 @@ impl Profile {
             for key in ["name", "id", "buckets", "error"] {
                 s[key] = g[key].clone()
             }
+            if s["error"].is_null() {
+                s["error"] = json!(error.as_deref());
+            }
             // Older caches used the display name for count-only groups.
             if g["seven_day"].is_null() && g["five_hour"].is_null() {
                 s["id"] = V::Null;

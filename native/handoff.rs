@@ -452,12 +452,18 @@ pub(crate) fn observe(
         Some(end) => end > t,
         None => !d.recovered.iter().any(|(event, w)| key(event, w) == *id),
     });
+    // Relative reset times are rounded by clients. Compare to the original
+    // delivery, never to the last correction, so small shifts cannot accumulate.
+    const RESET_ROUNDING_SECONDS: u64 = 2;
     let pending: Vec<_> = events
         .into_iter()
         .filter(|(event, w)| {
             ledger
                 .get(&key(event, w))
-                .is_none_or(|stamp| stamp.until != w.reset)
+                .is_none_or(|stamp| match (stamp.until, w.reset) {
+                    (Some(a), Some(b)) => a.abs_diff(b) > RESET_ROUNDING_SECONDS,
+                    (a, b) => a != b,
+                })
         })
         .collect();
     if pending.is_empty() {

@@ -1,6 +1,5 @@
 use super::*;
 use handoff::SessionIdentity;
-use policy::QuotaWindow;
 
 fn model_name(value: &V) -> &str {
     [value, &value["display_name"], &value["id"]]
@@ -15,7 +14,7 @@ impl Profile {
         if self.name == AGY {
             return self.agy_line(input);
         }
-        let config = self.config()?;
+        let config = self.read_config(true)?;
         let model = model_name(&input["model"]);
         if let Some(sid) = SessionIdentity::from_input(input)
             .ok()
@@ -25,21 +24,9 @@ impl Profile {
             // An explicit reset invalidates the previous model for this session.
             atomic(&self.dir.join(format!("model-{sid}")), model.as_bytes())?
         }
-        if QuotaWindow::parse(&input["rate_limits"]["seven_day"]).is_some() {
-            let _guard = self.lock("usage.lock")?;
-            let mut u = self.recoverable_usage()?;
-            ensure!(u.is_object(), "Invalid usage");
-            for key in ["seven_day", "five_hour"] {
-                u[key] = json!(QuotaWindow::parse(&input["rate_limits"][key]))
-            }
-            // The status line supplies aggregate windows only. Do not refresh
-            // the age of older model-specific percentages from the API.
-            if epoch(&u["api_at"]).is_none_or(|t| now().abs_diff(t) > 1800) {
-                u["models"] = json!([]);
-            }
-            u["at"] = json!(now());
-            u["source"] = json!("statusline");
-            write(&self.usage, &u)?;
+        let rates = &input["rate_limits"];
+        if rates.is_object() {
+            self.record_claude(rates, now(), false)?;
         }
         let (s, _) = super::evaluate(self.name, &config, &read(&self.usage)?, now(), model);
         let mut parts = vec![];

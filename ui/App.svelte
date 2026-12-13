@@ -53,11 +53,15 @@
     clock = Date.now() / 1000;
     data = await invoke("snapshot", { history: page === "History" });
     if (data.smoke && data.antigravity?.groups?.length === 2 && data.codex?.state === "ok" && data.claude?.state === "ok") {
+      await tick();
+      const sourceErrors = document.querySelectorAll('.note[title="Fixture unavailable"]');
+      if (sourceErrors.length !== (data.expect_source_error ? 2 : 0)) return;
       if (Boolean(data.codex.installed?.errors?.hook) !== data.expect_hook_error) return;
       if (data.expect_hook_error) {
         product = "codex";
         page = "Settings";
         await tick();
+        if (document.querySelector('[title*="FIXTURE_PRIVATE"]') || !document.querySelector('button[disabled][title*="config.toml"]')) return;
         if (!document.querySelector("button[disabled][title]") || !document.querySelector('input[type="number"]')) return;
       }
       await invoke("action", {

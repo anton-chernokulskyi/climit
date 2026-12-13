@@ -1,4 +1,5 @@
 use super::*;
+use policy::Measurement;
 
 use std::time::Duration;
 
@@ -9,13 +10,18 @@ fn timestamp(v: &V) -> Option<i64> {
 }
 pub fn api_usage(v: &V, t: i64) -> Result<V> {
     let window = |v: &V| {
-        if v["utilization"].is_number() {
+        if v["utilization"].is_number()
+            && (v["resets_at"].is_null() || timestamp(&v["resets_at"]).is_some())
+        {
             json!({"used_percentage":v["utilization"],"resets_at":timestamp(&v["resets_at"])})
         } else {
             V::Null
         }
     };
-    ensure!(v["seven_day"]["utilization"].is_number(), "No weekly usage");
+    ensure!(
+        v["seven_day"]["utilization"].is_number() || v["five_hour"]["utilization"].is_number(),
+        "No quota usage"
+    );
     let mut models = vec![];
     for m in v["limits"].as_array().into_iter().flatten() {
         let name = &m["scope"]["model"]["display_name"];
@@ -118,12 +124,52 @@ impl Profile {
         }
         ensure!(res.status() == 200, "Claude usage HTTP {}", res.status());
         let usage = api_usage(&res.body_mut().read_json()?, t)?;
+        self.record_claude(&usage, t, true)
+    }
+
+    // Both producers use the same lock and the same per-window precedence.
+    // The request start time prevents a slow API response from winning a race.
+    pub(super) fn record_claude(&self, incoming: &V, at: i64, api: bool) -> Result<()> {
         let _guard = self.lock("usage.lock")?;
-        let current = self.recoverable_usage()?;
-        if epoch(&current["at"]).unwrap_or(0) > t {
+        let t = now();
+        let fallback = json!(at);
+        let updates = ["seven_day", "five_hour"].map(|key| {
+            let m = Measurement::read(&incoming[key], incoming.get("at").unwrap_or(&fallback))
+                .filter(|m| m.live(t));
+            (key, m)
+        });
+        if updates.iter().all(|(_, m)| m.is_none()) {
+            ensure!(!api, "No live Claude quota window");
             return Ok(());
         }
-        write(&self.usage, &usage)
+        let mut current = self.recoverable_usage()?;
+        let mut latest = None;
+        let mut changed = false;
+        for (key, next) in updates {
+            let previous = Measurement::aggregate(&current, key);
+            let accepted = next.filter(|n| previous.is_none_or(|p| !p.live(t) || n.at >= p.at));
+            changed |= accepted.is_some();
+            if let Some(selected) = accepted.or(previous) {
+                current[key] = json!(selected.window);
+                current[key]["observed_at"] = json!(selected.at as i64);
+                if selected.live(t) {
+                    latest = latest.max(Some(selected.at as i64));
+                }
+            } else {
+                current[key] = V::Null;
+            }
+        }
+        if api && epoch(&current["api_at"]).is_none_or(|prev| at >= prev) {
+            current["api_at"] = json!(at);
+            current["models"] = incoming["models"].clone();
+            changed = true;
+        }
+        if changed {
+            current["at"] = json!(latest);
+            current["source"] = json!(if api { "api" } else { "statusline" });
+            write(&self.usage, &current)?;
+        }
+        Ok(())
     }
     // The full scan has a cooldown. A hook's own rollout never does.
     pub(super) fn refresh(&self, path: Option<&str>, force: bool, t: i64) -> Result<Refresh> {
@@ -264,4 +310,49 @@ pub(super) enum Refresh {
     Busy,
     Local(V),
     Unsaved(V, String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_claude_api_and_statusline_merge_without_refreshing_other_windows() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let profile = Profile {
+            name: "claude",
+            cfg: root.join("usage-guard").join("config.json"),
+            dir: root.join("usage-guard"),
+            usage: root.join("usage.json"),
+            root,
+        };
+        let t = now();
+        let first=api_usage(&json!({"seven_day":{"utilization":5},"five_hour":{"utilization":90},"seven_day_opus":{"utilization":94}}),t-120).unwrap();
+        profile.record_claude(&first, t - 120, true).unwrap();
+        profile
+            .record_claude(&json!({"seven_day":{"used_percentage":98}}), t - 10, false)
+            .unwrap();
+        let prior = read(&profile.usage).unwrap();
+        assert_eq!(prior["api_at"], t - 120);
+        assert_eq!(prior["five_hour"]["observed_at"], t - 120);
+        let delayed = api_usage(
+            &json!({"seven_day":{"utilization":6},"five_hour":{"utilization":7}}),
+            t - 60,
+        )
+        .unwrap();
+        profile.record_claude(&delayed, t - 60, true).unwrap();
+        let v = read(&profile.usage).unwrap();
+        assert_eq!(v["at"], t - 10);
+        assert_eq!(v["seven_day"]["used_percentage"], 98.);
+        assert_eq!(v["five_hour"]["used_percentage"], 7.);
+        assert_eq!(v["five_hour"]["observed_at"], t - 60);
+        let expired = api_usage(
+            &json!({"seven_day":{"utilization":2,"resets_at":"2000-01-01T00:00:00Z"}}),
+            t,
+        )
+        .unwrap();
+        assert!(profile.record_claude(&expired, t, true).is_err());
+        assert_eq!(read(&profile.usage).unwrap(), v);
+    }
 }

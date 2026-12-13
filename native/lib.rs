@@ -105,8 +105,30 @@ impl Profile {
         fs2::FileExt::lock_exclusive(&file)?;
         Ok(file)
     }
+    // Only public settings cross the CLI / desktop boundary. Mutations
+    // still read the complete document to preserve extension fields.
     pub fn config(&self) -> Result<V> {
-        self.read_config(false)
+        let mut settings = self.read_config(false)?;
+        settings.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "stop"
+                    | "enabled"
+                    | "pause_until"
+                    | "warn_gap"
+                    | "pace"
+                    | "pace_slack"
+                    | "history"
+                    | "warnings"
+                    | "notify"
+                    | "handoff"
+            )
+        });
+        settings["handoff"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| matches!(key.as_str(), "enabled" | "gap" | "five_hour_at"));
+        Ok(settings)
     }
     fn read_config(&self, hook: bool) -> Result<V> {
         self.check_paths()?;
@@ -176,7 +198,7 @@ impl Profile {
     }
     pub fn adjust_stop(&self, delta: i64) -> Result<()> {
         let _guard = self.lock("settings.lock")?;
-        let mut c = self.config()?;
+        let mut c = self.read_config(false)?;
         let next = json!(c["stop"].as_i64().unwrap().saturating_add(delta));
         Self::validate("stop", &next)?;
         c["stop"] = next;
@@ -185,7 +207,7 @@ impl Profile {
     pub fn change(&self, key: &str, v: V) -> Result<()> {
         Self::validate(key, &v)?;
         let _guard = self.lock("settings.lock")?;
-        let mut c = self.config()?;
+        let mut c = self.read_config(false)?;
         if let Some(field) = key.strip_prefix("handoff_") {
             ensure!(c["handoff"].is_object(), "Expected handoff settings object");
             c["handoff"][field] = v;
