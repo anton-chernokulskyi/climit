@@ -17,9 +17,9 @@ The desktop app and CLI use the same Rust library. Hook installation is optional
 
 ## Install and update
 
-**1.0.0 Beta 1** is a test build. Published betas must be downloaded manually from the release list. Homebrew, the standalone installer and desktop update checks follow stable releases only. Before the first stable release, a desktop update check may report that the feed is unavailable.
+**[Download Climit 1.0.0 Beta 1](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.1)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
 
-The download instructions apply once a stable [GitHub Release](https://github.com/anton-chernokulskyi/climit/releases) is available. Until then use the source build below. Choose one installation method. Hook installation is always optional.
+Install betas manually. Homebrew, the standalone installer and desktop update checks follow stable releases only. Before the first stable release, a desktop update check may report that the feed is unavailable. Hook installation is optional. See the [beta checklist](docs/beta.md) for a short test plan.
 
 **Desktop.** On macOS open the Universal DMG, drag Climit into Applications and start it there. On Windows use the x64 setup EXE. The Mac app is ad-hoc signed with no Apple notarization. Windows builds lack Authenticode. OS security checks may warn or block installation. If you cannot verify a download, build from reviewed source. Do not disable system security checks.
 
