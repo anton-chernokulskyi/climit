@@ -10,6 +10,7 @@ mod codex;
 pub mod handoff;
 mod hooks;
 pub mod integration;
+pub mod location;
 mod policy;
 mod process;
 mod providers;

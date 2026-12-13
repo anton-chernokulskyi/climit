@@ -188,13 +188,6 @@ img:not(.welcome > img) {
   object-fit: contain;
   flex: none;
 }
-img.claude {
-  border-radius: 4px;
-}
-img.codex,
-img.antigravity {
-  transform: scale(1.2);
-}
 .claude {
   --c: var(--a);
 }

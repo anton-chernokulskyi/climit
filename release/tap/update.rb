@@ -32,6 +32,9 @@ cask = <<~RUBY
     desc "Monitor AI usage and keep handoffs in the menu bar"
     homepage "#{repo}"
 
+    preflight_steps do
+      run "/bin/test", args: ["!", "-e", "{{HOMEBREW_PREFIX}}/opt/climit-cli/bin/climit"]
+    end
 
     app "Climit.app"
     binary "#{'#{appdir}'}/Climit.app/Contents/MacOS/climit"
@@ -64,6 +67,9 @@ RUBY
 end
 formula << <<~'RUBY'.lines.map { |line| line.strip.empty? ? line : "  #{line}" }.join
   def install
+    if (HOMEBREW_PREFIX/"Caskroom/climit").directory?
+      odie "Uninstall the Climit cask before installing climit-cli. Both provide bin/climit."
+    end
     bin.install "climit"
   end
 

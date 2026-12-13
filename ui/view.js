@@ -1,6 +1,6 @@
-import claude from "./claude.png";
-import codex from "./codex.png";
-import antigravity from "./antigravity.png";
+import claude from "./terminal.svg";
+import codex from "./code.svg";
+import antigravity from "./orbit.svg";
 
 export const logos = { claude, codex, antigravity };
 export const names = {

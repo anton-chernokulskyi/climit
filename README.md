@@ -11,11 +11,13 @@ The desktop app and CLI use the same Rust library. Hook installation is optional
 | Platform | What to use |
 | --- | --- |
 | macOS | Menu bar app and bundled CLI |
-| Windows x64 | Preview. Native tray app and CLI. Installed runtime verification is pending. |
-| Linux | Rust CLI |
+| Windows x64 | Preview. Native tray app and CLI. CI tests the installed app. Manual tray and multi-display testing is pending. |
+| Linux | x64 and ARM64 CLI packages target Ubuntu 22.04 (glibc 2.35 and OpenSSL 3). Build from source on other platforms. |
 | WSL 2 | Run the CLI in the same distribution as the client. The native Windows app reads Windows profiles. |
 
 ## Install and update
+
+**1.0.0 Beta 1** is a test build. Published betas must be downloaded manually from the release list. Homebrew, the standalone installer and desktop update checks follow stable releases only. Before the first stable release, a desktop update check may report that the feed is unavailable.
 
 The download instructions apply once a stable [GitHub Release](https://github.com/anton-chernokulskyi/climit/releases) is available. Until then use the source build below. Choose one installation method. Hook installation is always optional.
 
@@ -23,7 +25,7 @@ The download instructions apply once a stable [GitHub Release](https://github.co
 
 In a direct desktop installation choose Settings → Check for updates. Daily checks are opt-in. The app contacts GitHub for the stable release manifest and installs only after confirmation and Tauri signature verification. Source and Homebrew installations use their own update method.
 
-**Homebrew.** After the first stable [tap](https://github.com/anton-chernokulskyi/homebrew-tap) sync, choose the app with its CLI or the standalone CLI. Both provide the same command.
+**Homebrew.** After the first stable [tap](https://github.com/anton-chernokulskyi/homebrew-tap) sync, choose the app with its CLI or the standalone CLI. Both provide the same command. Remove integrations and uninstall the current package before switching.
 
 ```sh
 brew install --cask anton-chernokulskyi/tap/climit
@@ -47,7 +49,7 @@ Use `sh install-cli.sh --upgrade` for a managed binary. After removing any hooks
 
 ```sh
 openssl dgst -sha256 -verify release/checksums.pem -signature SHA256SUMS.sig SHA256SUMS
-openssl dgst -sha256 Climit-1.0.0-macOS-universal.dmg
+openssl dgst -sha256 Climit-1.0.0-beta.1-macOS-universal.dmg
 ```
 
 See [changes](CHANGELOG.md), [contributing](CONTRIBUTING.md) and [publishing](docs/releases.md).
@@ -172,7 +174,7 @@ npm run build
 cargo clippy --features desktop --all-targets -- -D warnings
 sh tests/run.sh
 TEST_SHELL=dash dash tests/run.sh
-shellcheck install.sh tests/run.sh
+shellcheck install.sh install-cli.sh tests/run.sh
 ```
 
 For the packaged macOS smoke test, quit Climit first and run `node tests/smoke.mjs target/release/bundle/macos/Climit.app/Contents/MacOS/climit-desktop`. The test uses temporary profiles, runs the installed CLI hook against fake data and checks the webview with valid and damaged integration settings. Windows CI runs it from a disposable NSIS installation, including a reinstall at the same path.
@@ -180,3 +182,5 @@ For the packaged macOS smoke test, quit Climit first and run `node tests/smoke.m
 When reporting an issue, include the OS, client and Climit versions, and a minimal example with synthetic data. Keep credentials, backups, logs, project paths and personal notes private. Report sensitive issues privately to the maintainer.
 
 [MIT license](LICENSE)
+
+Climit is independent of the providers it supports. See [Third-party notices](THIRD_PARTY_NOTICES.md).

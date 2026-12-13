@@ -97,11 +97,15 @@ fn main() -> Result<()> {
         clients.pop().unwrap()
     };
     let name = p.name;
-    let exe = integration_path(std::env::current_exe()?);
     match cmd.as_str() {
         "handoff" => handoff::cli(Some(name), &cmd, &arg, args.next().as_deref())?,
         "install" | "uninstall" | "migrate" => {
-            p.configure(&exe, &arg, cmd != "uninstall", cmd == "migrate")?;
+            p.configure(
+                &std::env::current_exe()?,
+                &arg,
+                cmd != "uninstall",
+                cmd == "migrate",
+            )?;
             if p.name == AGY {
                 println!("Restart Antigravity and agy. Check /hooks in agy.");
             } else if name == "codex" {
@@ -111,7 +115,7 @@ fn main() -> Result<()> {
             }
         }
         "doctor" => {
-            let mut report = json!({"version":VERSION,"root":p.root,"integration":p.installed(&exe),"settings":p.config()?,"usage":p.usage.exists()});
+            let mut report = json!({"version":VERSION,"root":p.root,"integration":p.installed(&std::env::current_exe()?),"settings":p.config()?,"usage":p.usage.exists()});
             if p.name == AGY {
                 report["agy"] = json!(agy_executable().ok());
                 report["detected"] = json!(p.detected());
@@ -262,18 +266,4 @@ fn toggle(arg: &str) -> Result<Value> {
         "off" => Ok(json!(false)),
         _ => bail!("Use on or off"),
     }
-}
-
-// Homebrew resolves the executable to a versioned keg. Persist its opt link
-// only after checking that the link really selects this executable.
-fn integration_path(exe: std::path::PathBuf) -> std::path::PathBuf {
-    if let Some(cellar) = exe.ancestors().nth(4).filter(|dir| dir.ends_with("Cellar")) {
-        if let Some(root) = cellar.parent() {
-            let stable = root.join("opt/climit-cli/bin/climit");
-            if stable.canonicalize().as_ref().is_ok_and(|p| p == &exe) {
-                return stable;
-            }
-        }
-    }
-    exe
 }

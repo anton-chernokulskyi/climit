@@ -51,6 +51,23 @@ try {
     assert.deepEqual(readdirSync(repo), [".git"]);
     rmSync(join(env.CLIMIT_GEMINI_HOME, "config"), { recursive: true });
   }
+  if (process.platform === "darwin") {
+    const link = join(root, "brew bin's", "climit");
+    mkdirSync(dirname(link));
+    symlinkSync(cli, link);
+    for (const [first, second] of [[cli, link], [link, cli]]) {
+      const call = (path, ...args) =>
+        execFileSync(path, args, { env, encoding: "utf8", timeout: 10000 });
+      for (const provider of ["claude", "codex", "agy"]) {
+        for (const kind of ["hook", "status"]) {
+          call(first, provider, "install", kind);
+          assert.equal(JSON.parse(call(second, provider, "doctor")).integration[kind], true);
+          call(second, provider, "uninstall", kind);
+          assert.equal(JSON.parse(call(first, provider, "doctor")).integration[kind], false);
+        }
+      }
+    }
+  }
   const folder = join(root, "empty parent", "example project");
   mkdirSync(folder,{recursive:true});
   env.CLIMIT_SMOKE_FOLDER = folder;

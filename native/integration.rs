@@ -158,6 +158,50 @@ fn command(path: &Path, product: &str, action: &str) -> Result<String> {
     let exe = format!("\"{}\"", path.replace('\\', "/"));
     Ok(format!("{exe} {product} {action}"))
 }
+// Older builds stored the invocation path. Recognize an alias only when the
+// complete entry (including quoting and all options) matches our own template.
+fn matches_entry(actual: &V, expected: &V, exe: &Path) -> bool {
+    if actual == expected {
+        return true;
+    }
+    #[cfg(unix)]
+    for pointer in ["/command", "/hooks/0/command", "/PreInvocation/0/command"] {
+        let Some(cmd) = actual.pointer(pointer).and_then(V::as_str) else {
+            continue;
+        };
+        let Some(template) = expected.pointer(pointer).and_then(V::as_str) else {
+            continue;
+        };
+        let Some((_, suffix)) = template.rsplit_once("' ") else {
+            continue;
+        };
+        let Some(raw) = cmd
+            .strip_prefix('\'')
+            .and_then(|c| c.strip_suffix(&format!("' {suffix}")))
+        else {
+            continue;
+        };
+        let alias = PathBuf::from(raw.replace("'\"'\"'", "'"));
+        if !alias.is_absolute() || location::integration_path(&alias) != exe {
+            continue;
+        }
+        let Some((name, action)) = suffix.split_once(' ') else {
+            continue;
+        };
+        if command(&alias, name, action).as_deref().ok() != Some(cmd) {
+            continue;
+        }
+        let mut candidate = expected.clone();
+        *candidate.pointer_mut(pointer).unwrap() = json!(cmd);
+        if pointer == "/PreInvocation/0/command" && candidate.get("PreToolUse").is_some() {
+            candidate["PreToolUse"][0]["hooks"][0]["command"] = json!(cmd);
+        }
+        return actual == &candidate;
+    }
+    #[cfg(not(unix))]
+    let _ = exe;
+    false
+}
 impl Profile {
     fn agy_entry(&self, exe: &Path, kind: &str) -> Result<(PathBuf, &'static str, V)> {
         match kind {
@@ -195,8 +239,9 @@ impl Profile {
         if self.name == AGY {
             let (path, key, expected) = self.agy_entry(exe, kind)?;
             let (_, data) = load(&path)?;
-            return Ok(data[key] == expected
-                || kind == "hook" && data[key] == Self::agy_previous(&expected));
+            return Ok(matches_entry(&data[key], &expected, exe)
+                || kind == "hook"
+                    && matches_entry(&data[key], &Self::agy_previous(&expected), exe));
         }
         if kind == "hook" {
             let (_, data) = load(&self.hooks())?;
@@ -208,18 +253,23 @@ impl Profile {
                     for h in candidate["hooks"].as_array().into_iter().flatten() {
                         if let Some(cmd) = h["command"].as_str() {
                             ensure!(
-                                candidate == &entry || !other_guard(cmd, self.name),
+                                matches_entry(candidate, &entry, exe)
+                                    || !other_guard(cmd, self.name),
                                 "Review the existing guard before reinstalling"
                             );
                         }
                     }
                 }
-                return Ok(entries.contains(&entry));
+                return Ok(entries.iter().any(|e| matches_entry(e, &entry, exe)));
             }
             return Ok(false);
         }
         if self.name == "claude" {
-            return Ok(load(&self.hooks())?.1["statusLine"] == self.status_entry(exe)?);
+            return Ok(matches_entry(
+                &load(&self.hooks())?.1["statusLine"],
+                &self.status_entry(exe)?,
+                exe,
+            ));
         }
         let path = self.root.join("config.toml");
         if !path.is_file() {
@@ -229,6 +279,7 @@ impl Profile {
         Ok(read(&self.dir.join("native-status.json"))? == true && owns_line(&doc))
     }
     pub fn installed(&self, exe: &Path) -> V {
+        let exe = &location::integration_path(exe);
         let mut flags = json!({});
         for kind in ["hook", "status"] {
             match self.installed_part(exe, kind) {
@@ -257,6 +308,10 @@ impl Profile {
         if (!on || migrate) && !self.root.exists() {
             return Ok(());
         }
+        let exe = &location::integration_path(exe);
+        if on {
+            location::require_permanent(exe)?;
+        }
         let _guard = self.lock("integration.lock")?;
         let mut plan = Plan::default();
         let wanted = |key: &str| kind.is_empty() || kind == key;
@@ -265,17 +320,28 @@ impl Profile {
                 let (path, field, entry) = self.agy_entry(exe, key)?;
                 let (before, mut data) = load(&path)?;
                 let obj = data.as_object_mut().unwrap();
-                let previous = key == "hook" && obj.get(field) == Some(&Self::agy_previous(&entry));
+                let previous = key == "hook"
+                    && obj
+                        .get(field)
+                        .is_some_and(|e| matches_entry(e, &Self::agy_previous(&entry), exe));
                 if previous {
                     obj.remove(field);
                 }
                 if on {
                     if let Some(old) = obj.get(field) {
-                        ensure!(old == &entry, "Existing {field} kept in {}", path.display());
+                        ensure!(
+                            matches_entry(old, &entry, exe),
+                            "Existing {field} kept in {}",
+                            path.display()
+                        );
                         continue;
                     }
                     obj.insert(field.into(), entry);
-                } else if previous || obj.get(field) == Some(&entry) {
+                } else if previous
+                    || obj
+                        .get(field)
+                        .is_some_and(|e| matches_entry(e, &entry, exe))
+                {
                     obj.remove(field);
                 } else {
                     continue;
@@ -299,11 +365,12 @@ impl Profile {
                         }
                     } else if on {
                         ensure!(
-                            data.get("statusLine").is_none() || data["statusLine"] == entry,
+                            data.get("statusLine").is_none()
+                                || matches_entry(&data["statusLine"], &entry, exe),
                             "Existing status line kept"
                         );
                         data["statusLine"] = entry;
-                    } else if data["statusLine"] == entry {
+                    } else if matches_entry(&data["statusLine"], &entry, exe) {
                         data.as_object_mut().unwrap().remove("statusLine");
                     }
                 }
@@ -363,11 +430,14 @@ impl Profile {
             .as_array_mut()
             .context("Invalid PreToolUse")?;
         if !on {
-            entries.retain(|v| v != &entry);
+            entries.retain(|v| !matches_entry(v, &entry, exe));
             return Ok(());
         }
         let found = entries.contains(&legacy);
-        for other in entries.iter().filter(|v| **v != entry && **v != legacy) {
+        for other in entries
+            .iter()
+            .filter(|v| !matches_entry(v, &entry, exe) && **v != legacy)
+        {
             for h in other["hooks"].as_array().into_iter().flatten() {
                 let Some(c) = h["command"].as_str() else {
                     continue;
@@ -387,7 +457,7 @@ impl Profile {
             return Ok(());
         }
         entries.retain(|v| v != &legacy);
-        if !entries.contains(&entry) {
+        if !entries.iter().any(|e| matches_entry(e, &entry, exe)) {
             entries.push(entry)
         }
         Ok(())
@@ -532,4 +602,24 @@ mod tests {
         assert_eq!(fs::read(a).unwrap(), b"old");
         assert_eq!(fs::read(b).unwrap(), b"external");
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn old_alias_requires_exact_template_and_same_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cli = dir.join("climit");
+    fs::write(&cli, "").unwrap();
+    let alias = dir.join("it's a link");
+    std::os::unix::fs::symlink(&cli, &alias).unwrap();
+    let entry = |path| json!({"command":command(path, "claude", "statusline").unwrap()});
+    let expected = entry(&cli);
+    let mut previous = entry(&alias);
+    assert!(matches_entry(&previous, &expected, &cli));
+    previous["custom"] = json!(true);
+    assert!(!matches_entry(&previous, &expected, &cli));
+    fs::remove_file(&alias).unwrap();
+    fs::write(&alias, "").unwrap();
+    assert!(!matches_entry(&entry(&alias), &expected, &cli));
 }

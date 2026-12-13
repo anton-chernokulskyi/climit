@@ -24,13 +24,55 @@ mod indicator;
 mod updates;
 type Point = tauri::PhysicalPosition<f64>;
 
+#[derive(Clone, Copy)]
+struct Anchor {
+    point: Point,
+    // macOS tray events use the status item's backing scale, which can differ
+    // from the panel's scale before a move. Windows uses physical units.
+    scale: f64,
+}
+impl Anchor {
+    fn new(tray: &tauri::tray::TrayIcon, point: Point) -> Self {
+        #[cfg(target_os = "macos")]
+        let scale = tray
+            .with_inner_tray_icon(|inner| {
+                let button = inner
+                    .ns_status_item()?
+                    .button(objc2::MainThreadMarker::new()?)?;
+                Some(button.window()?.backingScaleFactor())
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(1.);
+        #[cfg(not(target_os = "macos"))]
+        let scale = {
+            let _ = tray;
+            1.
+        };
+        Self { point, scale }
+    }
+    fn lookup(self) -> (f64, f64) {
+        (self.point.x / self.scale, self.point.y / self.scale)
+    }
+}
+#[test]
+fn tray_coordinates_use_the_clicked_screen_scale() {
+    for scale in [1., 2.] {
+        let a = Anchor {
+            point: Point::new(-920. * scale, 12. * scale),
+            scale,
+        };
+        assert_eq!(a.lookup(), (-920., 12.));
+    }
+}
+
 #[derive(Default)]
 struct Cache {
     data: Mutex<V>,
     mode: Mutex<String>,
     refresh: [Mutex<()>; PRODUCTS.len()],
     drawing: Mutex<()>,
-    anchor: Mutex<Option<Point>>,
+    anchor: Mutex<Option<Anchor>>,
     blurred: Mutex<Option<std::time::Instant>>,
     dropped: Mutex<Option<String>>,
 }
@@ -189,6 +231,7 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
             }
             "autostart" => {
                 if value == true {
+                    location::require_permanent(&std::env::current_exe()?)?;
                     app.autolaunch().enable()?
                 } else {
                     app.autolaunch().disable()?
@@ -200,7 +243,10 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
                     "refresh" | "retry" => (),
                     "defaults" => p.reset_controls()?,
                     "hook" | "status" => {
-                        anyhow::ensure!(cli().is_file(), "CLI missing from app folder");
+                        anyhow::ensure!(
+                            value != true || cli().is_file(),
+                            "CLI missing from app folder"
+                        );
                         p.integrate(&cli(), &key, value == true)?
                     }
                     _ => p.change(&key, value)?,
@@ -254,7 +300,10 @@ fn fit(app: AppHandle, height: f64) {
     let w = app.get_webview_window("main").unwrap();
     let anchor = *app.state::<Cache>().anchor.lock().unwrap();
     let monitor = anchor
-        .and_then(|pt| w.monitor_from_point(pt.x, pt.y).ok().flatten())
+        .and_then(|a| {
+            let (x, y) = a.lookup();
+            w.monitor_from_point(x, y).ok().flatten()
+        })
         .or_else(|| w.current_monitor().ok().flatten());
     let Some(m) = monitor else { return };
     let area = m.work_area();
@@ -263,7 +312,8 @@ fn fit(app: AppHandle, height: f64) {
     let width = ((340. * scale).round() as i32).min(area.size.width as i32);
     let height = ((height.clamp(120., 600.) * scale).ceil() as i32)
         .min((area.size.height as i32 - 10).max(1));
-    if let Some(pt) = anchor {
+    if let Some(a) = anchor {
+        let pt = a.point;
         let right = x + area.size.width as i32 - width;
         let margin = ((5. * scale) as i32).min((right - x) / 2);
         let left = (pt.x as i32 - width / 2).clamp(x + margin, right - margin);
@@ -272,8 +322,20 @@ fn fit(app: AppHandle, height: f64) {
         } else {
             y + 5
         };
+        #[cfg(target_os = "macos")]
+        let _ = w.set_position(tauri::LogicalPosition::new(
+            left as f64 / scale,
+            top as f64 / scale,
+        ));
+        #[cfg(not(target_os = "macos"))]
         let _ = w.set_position(tauri::PhysicalPosition::new(left, top));
     }
+    #[cfg(target_os = "macos")]
+    let _ = w.set_size(tauri::LogicalSize::new(
+        width as f64 / scale,
+        height as f64 / scale,
+    ));
+    #[cfg(not(target_os = "macos"))]
     let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
 }
 fn show(app: &AppHandle, page: &str) {
@@ -289,7 +351,9 @@ fn show(app: &AppHandle, page: &str) {
             let size = rect.size.to_physical::<f64>(scale);
             center.x += size.width / 2.;
             center.y += size.height / 2.;
-            *state.anchor.lock().unwrap() = Some(center);
+            *state.anchor.lock().unwrap() = app
+                .tray_by_id("limits")
+                .map(|tray| Anchor::new(&tray, center));
         }
     }
     let _ = w.eval(format!("window.climitOpen?.({})", json!(page)));
@@ -302,7 +366,7 @@ fn show(app: &AppHandle, page: &str) {
     let _ = w.show();
     let _ = w.set_focus();
 }
-fn clicked(app: &AppHandle, position: Point) {
+fn clicked(app: &AppHandle, position: Anchor) {
     let w = app.get_webview_window("main").unwrap();
     let cache = app.state::<Cache>();
     *cache.anchor.lock().unwrap() = Some(position);
@@ -396,6 +460,7 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle();
+                        let position = Anchor::new(tray, position);
                         if button == MouseButton::Right {
                             *app.state::<Cache>().anchor.lock().unwrap() = Some(position);
                         } else if button == MouseButton::Left

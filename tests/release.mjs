@@ -39,6 +39,7 @@ const cli = (...args) => run(p("my bin/climit"), ...args);
 try {
   for (const name of [
     "release",
+    "tests/tap.rb",
     "install-cli.sh",
     "tauri.conf.json",
     "CHANGELOG.md",
@@ -115,6 +116,12 @@ try {
       );
     }
     run("node", "release/sign.mjs", v);
+    env.FIXTURE = p(v);
+    if (v.includes("-")) {
+      assert.throws(() => run("ruby", "release/tap/update.rb", v), /Expected one stable version/);
+      assert(!existsSync(p("Formula/climit-cli.rb")));
+      return;
+    }
     run("ruby", "release/tap/update.rb", v);
     run("ruby", "-c", "Casks/climit.rb");
     run("ruby", "-c", "Formula/climit-cli.rb");
@@ -128,8 +135,11 @@ try {
     0o755,
   );
   env.PATH = p("mock") + ":" + env.PATH;
-  make("1.0.0");
+  make("1.0.0-beta.1");
   const install = (...args) => run("sh", "install-cli.sh", ...args);
+  assert.throws(() => install(), /Missing or ambiguous release/);
+  make("1.0.0");
+  run("ruby", "tests/tap.rb");
   install();
   assert.throws(() => install());
   assert.equal(cli("version"), "climit 1.0.0");

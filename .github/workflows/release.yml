@@ -30,7 +30,7 @@ jobs:
     needs: test
     strategy:
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [macos-latest, windows-latest, ubuntu-22.04, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     env:
       CLIMIT_CHANNEL: direct
@@ -56,6 +56,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo build --locked --release --bin climit
       - run: node release/package.mjs
+      - if: runner.os == 'Linux'
+        name: Run packaged CLI on the minimum supported Ubuntu release
+        run: |
+          dest=$(mktemp -d)
+          tar -xzf packages/climit-*-linux-*.tar.gz -C "$dest"
+          test "$("$dest/climit" version)" = "climit $(cat VERSION)"
+          ldd "$dest/climit"
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.os }}
@@ -92,4 +99,6 @@ jobs:
           args=()
           if [[ "$version" == *-* ]]; then args+=(--prerelease); fi
           node -p "require('./packages/latest.json').notes" > notes.txt
-          gh release create "v$version" --target "$GITHUB_SHA" --draft "${args[@]}" --title "Climit $version" --notes-file notes.txt packages/*
+          title="${version/-beta./ Beta }"
+          title="${title/-rc./ RC }"
+          gh release create "v$version" --target "$GITHUB_SHA" --draft "${args[@]}" --title "Climit $title" --notes-file notes.txt packages/*

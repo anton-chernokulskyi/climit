@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0-beta.1
+
+First public beta candidate. The stable update feed and Homebrew tap skip prereleases.
 
 - Monitor Claude Code, Codex and Antigravity from the menu bar, system tray or CLI.
 - Show available quota windows and configure per-provider budgets and optional hooks.

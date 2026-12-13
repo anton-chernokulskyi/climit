@@ -19,7 +19,7 @@ Work on main with a reviewed, clean checkout. Use patch versions for fixes, mino
 
 1. For a version change run `npm run version:prepare -- 1.0.1`. This updates VERSION, Rust and npm metadata and lockfiles. Tauri inherits Cargo's version. Add a matching `## 1.0.1` section to CHANGELOG.md.
 2. Run `npm run version:check` and the [contributor checks](../CONTRIBUTING.md). Review, commit and push the source yourself. No release script commits or pushes the main repository.
-3. For the initial release run `npm run release -- 1.0.0` with gh authenticated to the maintainer account. Alternatively dispatch **Prepare release** on main with the exact version and full main commit SHA. This requires the workflow already on GitHub.
+3. For the beta run `npm run release -- 1.0.0-beta.1` with gh authenticated to the maintainer account. Alternatively dispatch **Prepare release** on main with the exact version and full main commit SHA. This requires the workflow already on GitHub.
 4. Actions checks the revision and tag availability, runs the test matrix, builds platform packages and verifies signatures. Review the resulting **draft**, the target SHA, notes, checksums and test logs. Delete a failed draft before retrying. Never reuse a published version.
 5. Check fresh installs, updates from the previous release, login launch, native tray actions, integration paths and removal on the target systems. Use temporary profiles. Windows installation tests require disposable GitHub-hosted runners. For the first release, exercise the update scenario with test versions and disposable keys. Record any untested platforms explicitly.
 6. Only **Publish release** makes the draft public and creates the release tag. Keep a prerelease marked as such. For a stable release confirm it is marked latest. Verify the public download URLs and `latest.json`. Consider GitHub immutable releases to prevent later replacement.
@@ -29,7 +29,7 @@ The public GitHub-hosted runner matrix uses standard machines. CI artifacts are 
 
 ## Local checks
 
-With Rust, Node 24, Ruby, dash and OpenSSL installed, run `npm ci`, `cargo test --locked` and `node tests/release.mjs`. The exercise builds two local CLI versions offline using cached crates, signs fixture releases with disposable keys, tests CLI upgrades, checks integration ownership, rejects tampering and rollback, and generates both Homebrew recipes. The desktop archives in this exercise are fixtures.
+With Rust, Node 24, Ruby, dash and OpenSSL installed, run `npm ci`, `cargo test --locked` and `node tests/release.mjs`. The exercise builds a prerelease and two stable CLI versions offline using cached crates, signs fixture releases with disposable keys, tests CLI upgrades, checks integration ownership, rejects tampering and rollback, rejects beta manifests on stable channels and exercises both Homebrew install guards. The desktop archives in this exercise are fixtures.
 
 For a real universal Mac build quit any running Climit instance first. Run the following in a clean checkout.
 
