@@ -1,0 +1,12 @@
+# Local handoff notes: not part of the published repo.
+SUMMARY.md
+.DS_Store
+*.bak
+*.bak-*
+*.tmp
+/target/
+/node_modules/
+/dist/
+/binaries/
+/gen/
+/artifacts/

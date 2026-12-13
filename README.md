@@ -1,0 +1,133 @@
+# Climit
+
+Climit monitors subscription usage for Claude Code, Codex and Google Antigravity. Use the CLI on its own or the macOS menu bar and Windows tray app. Optional hooks can warn, request a handoff and enforce a budget. They keep working when the app closes. No Climit account, server, additional model or orchestrator is required.
+
+<img src="docs/overview.png" width="376" alt="Climit overview showing weekly and five-hour usage with example data">
+
+## 1.0.0 · local build
+
+The desktop app and CLI use the same Rust library. Hook installation is optional. The screenshot uses sample data. This repository does not ship a signed public release yet.
+
+| Platform | What to use |
+| --- | --- |
+| macOS | Menu bar app and bundled CLI |
+| Windows x64 | Preview. Native tray app and CLI. Installed runtime verification is pending. |
+| Linux | Rust CLI |
+| WSL 2 | Run the CLI in the same distribution as the client. The native Windows app reads Windows profiles. |
+
+## Build
+
+Use stable Rust (tested with 1.100.1), Node.js 24 and the [Tauri build prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. The CLI alone only needs Rust and the system TLS development libraries (OpenSSL on Linux).
+
+```sh
+cargo build --locked --release --bin climit
+npm ci
+npm run desktop -- --bundles app
+```
+
+On Windows replace the last command with `npm run desktop -- --bundles nsis`. The app and installer are written to `target/release/bundle`. The standalone CLI lives in `target/release`. On macOS you can also run the bundled CLI at `/Applications/Climit.app/Contents/MacOS/climit`.
+
+On macOS and Linux, `sh install.sh` in a checkout installs the standalone CLI to `~/.local/bin`. It leaves existing files and symlinks untouched. See [migration from the shell preview](docs/migration.md) if you have an earlier installation.
+
+## Connect your clients
+
+For monitoring alone, leave hooks uninstalled. Installing a hook enables warnings, quota enforcement and automatic handoff by default. Automatic checkpoints can include the project path, branch, commit and changed filenames. To keep only the stop, set `handoff off` and `warnings off` for the chosen client before installing its hook. [Handoff settings](docs/handoff.md) explain how to omit filenames or use your own instructions.
+
+1. Install the desktop app in its final location. Hook commands contain the full path of its bundled CLI.
+2. Sign in to Claude Code, Codex or Antigravity. For Antigravity, sign in to the same account in the app and in `agy`. After the first reply, check **Overview**. The vertical tick is your weekly stop. Click the tray icon to reopen the panel.
+3. In **Settings**, choose the client. Install the tool hook or terminal status line separately. Existing status lines are kept. Restart the client. In Codex, trust the new hook in `/hooks`.
+4. Set the weekly stop, warning gap and daily budget. Defaults are 90%, 10 percentage points and a warning after a 5-point daily overrun. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
+
+Before moving or deleting the app, remove its integrations from Settings and disable launch at login. Local settings and history remain. Choose a single executable for each integration. A combined install checks both integrations before writing. If a custom status line is present, install only the hook.
+
+## CLI
+
+Run `climit help` for commands. With no arguments the CLI shows detected clients. A damaged profile is reported separately. Use `climit json` for the same overview keyed by client, or specify a client to get one record. When multiple clients are present, commands that change settings require an explicit client. Examples assume the executable is on your PATH.
+
+```sh
+climit claude json
+climit codex doctor
+climit codex history
+climit claude forecast
+```
+
+Use `install hook`, `install status` or `uninstall` after the product name to manage native integrations. The hook runs independently of the desktop process. It can block new tool calls. Text generation, work already underway and delayed reports can still consume tokens. Missing usage permits work to continue. For every provider, samples older than 30 minutes or missing timestamps cannot block work or trigger handoffs. A forced refresh reports failure with a nonzero exit code.
+
+### Independent controls
+
+Append a command to the client name. For example, `climit codex history` prints samples, while `climit codex history off` stops recording and keeps the existing file.
+
+| Command | Effect |
+| --- | --- |
+| `off` / `on` | Disable or enable blocking. Warnings and handoff remain available. Neither command changes a pause. |
+| `pause 30m` / `resume` | Temporarily suspend automatic hook actions. Monitoring continues. |
+| `warnings off` | Silence agent warnings. |
+| `notify off` | Silence desktop alerts. |
+| `handoff off` | Skip automatic checkpoints and handoff prompts. Manual notes still work. |
+| `pace off` | Disable daily budget warnings and stops. |
+
+Warnings start only after positive usage, even if the gap exceeds the stop. Monitoring alone requires no hook. For automation, read `alert` for the threshold, `blocked` for the enforcement decision, `warning` for the hook warning level and `handoff_due` for the request threshold. A due request does not imply a saved summary. Use `handoff list` to check `ready`.
+
+The JSON field `refresh` reports `updated`, `cached`, `local` (current rollout while a refresh is busy), `busy`, `absent` or `error`. A busy forced refresh fails explicitly. The current Codex rollout can update a decision during the 15-second cooldown for broader scans. Concurrent work and upstream delays can still cause overshoot.
+
+Codex selects events by timestamp within a bounded file tail (64 KiB, extended to 4 MiB when either window is missing). A later line wins a timestamp tie. Partial events can use earlier observations from the same uninterrupted period of the plan in that log. A plan change ends that period even if the earlier plan later returns. Each window keeps its own observation time and reset. An older missing window outside the search range stays unknown. It does not fill a missing window from a different session log. An unreadable or malformed cache can be recovered when a usable measurement exists. A write failure reports a refresh error while the hook can still act on a fresh measurement in memory. A forced refresh can reuse fresh cached usage. It fails if only expired or stale windows remain.
+
+Use `doctor` to investigate invalid settings. Hooks skip malformed optional history, notifications, warning or handoff settings for that invocation. An ambiguous guard configuration such as duplicate keys or an invalid stop threshold produces an error. Clients can handle hook errors differently. Climit leaves these files unchanged.
+
+Claude model limits require a fresh API sample and either a model in the hook or a matching native status-line reading. Climit skips model-specific enforcement when the model is unknown. When the hook omits the model or supplies null, Climit can use the matching session’s status line for up to 30 minutes. A blank display name falls back to the model ID. An explicit empty model in the status line clears the saved selection. An omitted status-line field leaves the selection alone. An explicit blank or malformed hook model means unknown. An aggregate reading cannot renew old model measurements. A valid weekly measurement can still stop work.
+
+Daily pace uses a cumulative fraction of the full seven-day allowance. Day one starts seven days before the reported reset. Each elapsed 24-hour boundary adds one seventh, plus the configured slack in percentage points. The weekly stop is checked independently. Forecasts assume a seven-day window.
+
+## Work continuity
+
+Use your own agent, orchestrator and project instructions. The native CLI saves local technical checkpoints and can request a Markdown handoff before a stop. With new defaults the agent gets a warning at 80%, a handoff request at 85% and a stop at 90%. Existing explicit thresholds are preserved. Turn off automatic handoff independently or use `climit handoff` manually. No transcript collection, extra AI service or repository files are required.
+
+See [Handoff and events](docs/handoff.md) for portable exports, optional templates, scripts and limitations. The [project principles](AGENTS.md) guide contributions.
+
+## Google Antigravity
+
+The native Rust CLI and desktop app read `agy usage --json` using your existing CLI login. Tested with agy 1.5.30 on macOS. The desktop app checks `~/.local/bin` and PATH. Set `CLIMIT_AGY_BIN` to an absolute executable path if needed.
+
+```sh
+climit agy
+climit antigravity json
+climit agy refresh
+climit agy doctor
+climit agy history
+climit agy forecast
+```
+
+On Google AI Pro, Gemini and Claude/GPT have separate weekly and five-hour pools. Climit shows **used** percentages, calculated from Google's remaining fractions. Overview and JSON expose both groups. The tray and top-level JSON summary use the pool with the highest weekly usage. History and forecasts are keyed by pool. Count-based balances remain in JSON under `groups[].buckets`. Missing reset times disable the daily budget and forecast for that window.
+
+Both pools share Antigravity settings, independent from Anthropic and OpenAI subscriptions. `climit agy install hook` adds a named entry to `~/.gemini/config/hooks.json` for both Antigravity App and CLI. `PreInvocation` checks the current model before generation. Gemini and Orchestrator use the Gemini pool, Claude and GPT use the third-party pool. Only complete model name tokens identify a pool. Conflicting model families or conflicting percentage buckets are treated as unknown. Disabled buckets and raw counts do not select a pool, even when the group name matches. An empty group list fails a forced refresh. Unknown models, failed refreshes and stale usage cannot stop a turn. Inspect the result with `/hooks` in agy. See [Google's hooks documentation](https://antigravity.google/docs/hooks/).
+
+`climit agy install status` adds an optional [CLI status line](https://antigravity.google/docs/cli/statusline/) under the built-in one. Existing custom commands are kept. Use `climit agy uninstall` to remove matching native entries. Restart both clients after changing hooks.
+
+Only the CLI account is visible to Climit. Using a different account in the app would apply the wrong quota. Normal checks are cached for three minutes. A cold check can wait up to eight seconds for agy. Climit stores normalized quota data, settings and per-group history under `~/.gemini/climit`. `CLIMIT_GEMINI_HOME` overrides Climit's file paths for testing, not the account used by agy.
+
+## Data and privacy
+
+- Claude usage comes from the status line and the Anthropic OAuth usage endpoint. The Rust client reads Claude Code credentials from the macOS Keychain or the client credentials file. It sends the access token only to Anthropic. A valid login and a compatible subscription are required.
+- Codex usage comes from local session logs. A hook can use a fresh quota event from the current session. General scans keep the five most recently modified rollout paths and compare quota timestamps near the ends of those files. It does not send conversations to a server.
+- Settings and hourly usage history are stored under `~/.claude/usage-guard` and `~/.codex/climit`. The desktop app, explicit refresh and history commands record up to 30 days of samples. Hooks, status and JSON skip history I/O. Each entry contains the sample time, percentage and reset time. The projection extrapolates the average since reset after one hour. Values above 100% indicate a likely early limit.
+- Alternative profiles use `CLAUDE_CONFIG_DIR` and `CODEX_HOME` in the environment of the running process. Use absolute profile paths outside Git worktrees. Desktop clients and hooks must use the same profile. A single profile represents a single account. Keep separate accounts in separate profiles.
+- Integration edits check target directories before creating backups. Keep integration targets outside Git worktrees and avoid symlinks and junctions for these directories. Integration edits back up existing JSON and TOML files beside the originals. Those backups may include private settings. Ambiguous JSON keys or numeric spellings that cannot be reproduced safely cause the edit to fail before any client settings are written. A corrupt usage cache can be replaced when a new sample is available. The original is saved as `usage.json.bad-*`. Settings are never reset by cache recovery.
+- Hourly samples expire after 30 days when history is next processed. Handoff notes, integration backups and session metadata have no automatic deletion timer. See [local cleanup](docs/handoff.md#storage).
+
+## Development
+
+```sh
+cargo test --locked
+cargo fmt --check
+npm run build
+cargo clippy --features desktop --all-targets -- -D warnings
+sh tests/run.sh
+TEST_SHELL=dash dash tests/run.sh
+shellcheck install.sh tests/run.sh
+```
+
+For the packaged macOS smoke test, quit Climit first and run `node tests/smoke.mjs target/release/bundle/macos/Climit.app/Contents/MacOS/climit-desktop`. The test uses temporary profiles, runs the installed CLI hook against fake data and checks the webview with valid and damaged integration settings. Windows CI runs it from a disposable NSIS installation, including a reinstall at the same path.
+
+When reporting an issue, include the OS, client and Climit versions, and a minimal example with synthetic data. Keep credentials, backups, logs, project paths and personal notes private. Report sensitive issues privately to the maintainer.
+
+[MIT license](LICENSE)

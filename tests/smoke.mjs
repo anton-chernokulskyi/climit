@@ -1,0 +1,85 @@
+import { symlinkSync, readdirSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { spawnSync, execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+const root = mkdtempSync(join(tmpdir(), "climit-"));
+const env = {
+  ...process.env,
+  CLIMIT_HOME: join(root, "store"),
+  CLAUDE_CONFIG_DIR: join(root, "claude"),
+  CLIMIT_GEMINI_HOME: join(root,"gemini"),
+  CLIMIT_AGY_BIN: join(root,"no-live-agy"),
+  CODEX_HOME: join(root, "codex"),
+};
+delete env.CLAUDE_USAGE_GUARD_CONFIG;
+const t = Math.floor(Date.now() / 1000);
+try {
+  for (const [path, p] of [
+    [env.CLAUDE_CONFIG_DIR, 55],
+    [join(env.CODEX_HOME, "climit"), 32],
+  ]) {
+    mkdirSync(path, { recursive: true });
+    writeFileSync(
+      join(path, "usage.json"),
+      JSON.stringify({
+        at: t,
+        api_at: t,
+        seven_day: { used_percentage: p, resets_at: t + 200000 },
+        five_hour: { used_percentage: p - 14, resets_at: t + 3600 },
+        source: "demo",
+      }),
+    );
+  }
+  const agy=join(env.CLIMIT_GEMINI_HOME,"climit");
+  mkdirSync(agy,{recursive:true});
+  writeFileSync(join(agy,"refresh.json"),JSON.stringify({checked:t}));
+  writeFileSync(join(agy,"usage.json"),JSON.stringify({groups:["gemini","3p"].map(id=>({id,name:id,at:t,seven_day:{used_percentage:12,resets_at:t+200000}}))}));
+  const cli = join(dirname(process.argv[2]), process.platform === "win32" ? "climit.exe" : "climit");
+  const run = (...args) => execFileSync(cli, args, { env, encoding: "utf8", timeout: 10000 });
+  assert.equal(run("version").trim(), "climit 1.0.0");
+  if (process.platform === "win32") {
+    const repo = join(root, "checkout");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    symlinkSync(repo, join(env.CLIMIT_GEMINI_HOME, "config"), "junction");
+    const result = spawnSync(cli, ["agy", "install", "hook"], { env, encoding: "utf8", timeout: 10000 });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /reparse point|Git worktrees/i);
+    assert.deepEqual(readdirSync(repo), [".git"]);
+    rmSync(join(env.CLIMIT_GEMINI_HOME, "config"), { recursive: true });
+  }
+  const hooks = join(env.CODEX_HOME, "hooks.json");
+  const foreign = { hooks: { PreToolUse: [{ hooks: [{ command: "foreign" }] }] } };
+  writeFileSync(hooks, JSON.stringify(foreign));
+  run("codex", "install", "hook");
+  run("codex", "install", "hook");
+  const entries = JSON.parse(readFileSync(hooks)).hooks.PreToolUse;
+  assert.equal(entries.length, 2);
+  const command = entries[1].hooks[0].command;
+  assert.match(command, / codex hook$/);
+  const usage = join(env.CODEX_HOME, "climit", "usage.json");
+  const low = readFileSync(usage);
+  writeFileSync(usage, JSON.stringify({at:t, seven_day:{used_percentage:98,resets_at:t+3600}}));
+  const result = spawnSync(command, {env, cwd:root, shell:true, input:"{}",encoding:"utf8",timeout:10000});
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision,"deny");
+  writeFileSync(usage,low);
+  run("codex","uninstall","hook");
+  assert.deepEqual(JSON.parse(readFileSync(hooks)),foreign);
+  for (const damaged of [null, "{", '{"hooks":42}']) {
+    if (damaged) writeFileSync(hooks, damaged);
+    const args = ["--smoke-test"];
+    if (damaged) args.push("--expect-hook-error");
+    const output = spawnSync(process.argv[2], args, {
+      env,
+      timeout: 20000,
+      encoding: "utf8",
+    });
+    if (output.error) throw output.error;
+    assert.equal(output.status, 32, output.stderr);
+    if (damaged) assert.equal(readFileSync(hooks, "utf8"), damaged);
+    console.log("Climit webview received fixture data, damaged hooks =",damaged);
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

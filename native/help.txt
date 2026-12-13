@@ -1,0 +1,25 @@
+climit [claude|codex|antigravity|agy] [command]
+
+With no client, status and json cover all detected profiles. Select a client
+for settings when more than one is present. Manual notes can be client-neutral.
+
+Read       status, json, refresh, forecast, history, doctor, version
+Guard      on, off                  toggle blocking only
+Pause      pause 30m, resume        suspend automatic hook actions
+Threshold  N, +N, -N, warn N        weekly stop and warning gap
+Budget     pace warn|stop|off, pace slack N
+Alerts     notify on|off            desktop notifications
+           warnings on|off          warnings in hooks
+Storage    history on|off           local hourly samples
+Setup      install [hook|status], uninstall [hook|status]
+Migration  migrate [hook|status]    replace known shell integrations
+
+Continuity
+  checkpoint                   capture local Git metadata and changed paths
+  handoff                      create a snapshot and print a summary prompt
+  handoff list                 list this project's records as JSON
+  handoff save ID              read a new Markdown summary from stdin
+  handoff show ID              display a portable record
+  handoff export ID            write Markdown to stdout
+  handoff on|off               toggle automatic handoff for this product
+  handoff gap N                request handoff N points before the stop
