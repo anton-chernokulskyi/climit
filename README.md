@@ -1,12 +1,48 @@
 # Climit
 
-Climit monitors subscription usage for Claude Code, Codex and Google Antigravity. Use the CLI on its own or the macOS menu bar and Windows tray app. Optional hooks can warn, request a handoff and enforce a budget. They keep working when the app closes. No Climit account, server, additional model or orchestrator is required.
+Track **Claude Code, Codex and Google Antigravity** usage from the macOS menu bar, Windows tray or CLI. Check reset times, set limits and ask your agent for a Markdown handoff before a stop.
 
-<img src="docs/overview.png" width="340" alt="Climit overview showing weekly and five-hour usage with example data">
+**[Download Beta 3](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.3)** · [Installation](#install-and-update) · [CLI](#cli) · [Windows with WSL 2](#windows-tray-with-wsl-2) · [Changelog](CHANGELOG.md)
+
+## See how much room you have left
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/usage-dark.png">
+    <img src="docs/screenshots/usage-light.png" width="320" alt="Usage across three providers, with a weekly-only Codex plan and guards active for two providers">
+  </picture>
+  &ensp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/guard-dark.png">
+    <img src="docs/screenshots/guard-light.png" width="320" alt="Claude Code weekly sliders set to warn at 75%, request a handoff at 86% and stop at 94%">
+  </picture>
+</p>
+
+- **Compare usage at a glance.** The bars show usage and your thresholds. Hover for exact percentages. The footer shows how many providers have an active guard.
+- **Set your own cutoffs.** Select a provider → **Weekly guard**. Drag Warning, Handoff and Stop independently. New profiles start at **80%**, **85%** and **90%**. The screenshots show custom settings and sample data.
+- **Start with monitoring alone.** Install a hook for each provider where you want warnings, handoff requests or blocking. Hooks keep working when you close the app. A stop applies at the next supported hook and work already underway may continue.
+
+## Pick up where an agent left off
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/prompt-dark.png">
+    <img src="docs/screenshots/prompt-light.png" width="320" alt="Custom handoff prompt asking for changes, test results and a next step in Markdown">
+  </picture>
+  &ensp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/handoffs-dark.png">
+    <img src="docs/screenshots/handoffs-light.png" width="320" alt="Handoffs from three providers across multiple projects, with summary and snapshot statuses">
+  </picture>
+</p>
+
+**Settings → Handoff** lets you preview the default prompt, write your own or link a Markdown file. The prompt is shared across providers in the selected environment. You can enable automatic handoffs separately for each provider.
+
+**Handoffs** brings sessions from different projects together in one searchable list. Filter by provider or worktree, then search by branch or session. **Summary ready** means you can review and copy the Markdown into your next session. **Summary requested** means the agent still needs to save it. **Snapshot only** contains technical context.
+
+Climit works with your existing agent or orchestrator. It stores handoffs locally and makes no model calls. [How handoffs work](docs/handoff.md)
 
 ## Platforms
-
-The desktop app and CLI use the same Rust library. Hook installation is optional. The screenshot uses sample data.
 
 | Platform | What to use |
 | --- | --- |
@@ -19,7 +55,7 @@ The desktop app and CLI use the same Rust library. Hook installation is optional
 
 **[Download Climit 1.0.0 Beta 3](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.3)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
 
-Install betas manually. Homebrew, the standalone installer and desktop update checks follow stable releases only. Beta 1 can show “Could not check GitHub Releases” while the stable feed is empty. Beta 2 and later check the public GitHub release list when the stable manifest is unavailable during a prerelease check. Hook installation is optional. See the [beta checklist](docs/beta.md) for a short test plan.
+Install beta updates manually. On macOS, quit Climit before replacing the app. On Windows, run the new installer. If you use WSL 2, update the Linux CLI to match. Homebrew, the standalone installer and desktop update checks follow stable releases only. See the [beta checklist](docs/beta.md).
 
 **Desktop.** On macOS open the Universal DMG, drag Climit into Applications and start it there. On Windows use the x64 setup EXE. The Mac app is ad-hoc signed with no Apple notarization. Windows builds lack Authenticode. OS security checks may warn or block installation. If you cannot verify a download, build from reviewed source. Do not disable system security checks.
 
@@ -93,19 +129,19 @@ For monitoring alone, leave hooks uninstalled. Installing a hook enables warning
 1. Install the desktop app in its final location. Hook commands contain the full path of its bundled CLI.
 2. Sign in to Claude Code, Codex or Antigravity. For Antigravity, sign in to the same account in the app and in `agy`. After the first reply, check **Overview**. Click the menu bar or tray icon to reopen the panel.
 3. In **Settings**, choose the client and open **Integrations**. Install the tool hook or terminal status line separately. Existing status lines are kept. Restart the client. In Codex, trust the new hook in `/hooks`.
-4. Adjust the weekly thresholds. Defaults are Warning at 80%, Handoff at 85% and Stop at 90%. **Usage pacing** is optional and off by default. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
+4. Adjust the weekly thresholds. Defaults are Warning at 80%, Handoff at 85% and Stop at 90%. **Usage pacing** is off by default. Enable it to warn or stop when you exceed a cumulative daily target. Existing profiles keep their saved mode. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
 
 Before moving or deleting the app, remove its integrations from Settings and disable launch at login. Local settings and history remain. Choose a single executable for each integration. A combined install checks both integrations before writing. If a custom status line is present, install only the hook.
 
 ## Desktop panel
 
-Overview shows the windows reported by each provider or pool. A weekly-only plan has one rail. A missing window is never treated as zero. A valid cached reading may remain visible during a partial update.
+Overview shows the windows reported by each provider or pool. A weekly-only plan has one rail. An unused five-hour window shows a dash instead of a reset time. A missing window is omitted. A valid cached reading may remain visible during a partial update.
 
 The C fills with the highest fresh usage percentage across weekly, five-hour and available model quotas. For example, 55% weekly and 92% over five hours fills the C to 92%. Hover for the source. The horizontal line turns amber for a warning or handoff and red for a stop. The highest percentage and the most urgent guard decision can come from different windows. Only installed hooks can block new tool calls. Work already running may continue.
 
 Choose a provider in Settings to limit the indicator to that client. The panel follows the system theme unless you select Light or Dark. On macOS, Remaining changes the number beside the icon. The C always represents usage.
 
-Right-click the icon for quick actions. Escape closes a sheet, goes back or hides the panel. History separates Antigravity pools. Open **Handoffs** to see all local records, newest first. Search by project, branch or session, filter by provider or worktree, or drop a project folder to narrow the list. Use `climit handoff list --all` for JSON. Review saved summaries before copying them. A technical snapshot alone has no summary to copy.
+Right-click the icon for quick actions. Escape closes a sheet, goes back or hides the panel. History separates Antigravity pools. Drop a project folder into **Handoffs** to narrow the list on macOS or native Windows. Use `climit handoff list --all` for JSON.
 
 ## CLI
 
@@ -152,7 +188,7 @@ Usage pacing uses a cumulative fraction of the full seven-day allowance. Day one
 
 ## Work continuity
 
-Use your own agent, orchestrator and project instructions. The native CLI saves local technical checkpoints and can request a Markdown handoff before a stop. With new defaults the agent gets a warning at 80%, a handoff request at 85% and a stop at 90%. Existing explicit thresholds are preserved. Turn off automatic handoff independently or use `climit handoff` manually. No transcript collection, extra AI service or repository files are required.
+Run `climit handoff` to capture a technical checkpoint and print a summary prompt. This works even when automatic handoffs are off. Climit keeps records separate by project, worktree and session. Automatic snapshots omit file contents and transcripts.
 
 See [Handoff and events](docs/handoff.md) for portable exports, optional templates, scripts and limitations. The [project principles](AGENTS.md) guide contributions.
 
