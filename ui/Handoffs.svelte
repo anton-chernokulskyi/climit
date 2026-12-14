@@ -6,6 +6,7 @@
   export let dropped = "",
     dismiss,
     windows = false,
+    wsl = null,
     count = 0,
     detail = false;
   let query = "",
@@ -94,14 +95,14 @@
     message = "";
     loading = true;
     try {
-      const result = await invoke("records", { folder: null, id: null });
+      const result = await invoke("records", { wsl, folder: null, id: null });
       if (seq !== request) return;
       rows = result.records;
       selected = null;
       doc = null;
       if (path) {
         reset();
-        const scoped = await invoke("records", { folder: path, id: null });
+        const scoped = await invoke("records", { wsl, folder: path, id: null });
         if (seq !== request) return;
         if (rows.some((r) => r.project === scoped.folder))
           project = scoped.folder;
@@ -124,7 +125,7 @@
     copyLabel = "Copy summary";
     clearTimeout(timer);
     try {
-      const res = await invoke("records", { folder: r.project, id: r.id });
+      const res = await invoke("records", { wsl, folder: r.project, id: r.id });
       if (seq !== request) return;
       previousTop = anchor.closest(".scroll").scrollTop;
       lastId = r.id;
@@ -215,9 +216,9 @@
       <p class="selectable">Commit · {selected.commit || "Unknown"}</p>
       <pre>{doc.changes ?? "Changed paths unavailable"}</pre>
     </details>
-    <button class="blue" on:click={reveal}>
+    {#if !wsl}<button class="blue" on:click={reveal}>
       Show in {windows ? "Explorer" : "Finder"}
-    </button>
+    </button>{/if}
   {:else}
     <div class="filters">
       <input

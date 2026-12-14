@@ -3,6 +3,24 @@ use policy::Measurement;
 
 use std::time::Duration;
 
+// Keep the server deadline separate from the local backoff for consecutive 429s.
+fn claude_backoff(now: i64, header: Option<&str>, previous: u64) -> (i64, u64) {
+    let count = previous.min(2) + 1;
+    let floor = 300 * count as i64;
+    let delay = header
+        .map(str::trim)
+        .and_then(|v| {
+            v.parse::<i64>().ok().or_else(|| {
+                chrono::DateTime::parse_from_rfc2822(v)
+                    .ok()
+                    .map(|d| d.timestamp() - now)
+            })
+        })
+        .unwrap_or(floor)
+        .clamp(floor, 86400);
+    (now + delay, count)
+}
+
 fn timestamp(v: &V) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(v.as_str()?)
         .ok()
@@ -87,7 +105,7 @@ impl Profile {
         }
         read(&self.root.join(".credentials.json"))
     }
-    fn claude(&self, t: i64, gate: &Path) -> Result<()> {
+    fn claude(&self, t: i64, gate: &Path, previous: u64) -> Result<Refresh> {
         let creds = self.credentials()?;
         let c = &creds["claudeAiOauth"];
         ensure!(
@@ -114,17 +132,22 @@ impl Profile {
             .header("User-Agent", format!("climit/{VERSION}"))
             .call()?;
         if res.status() == 429 {
-            let retry = res
+            let header = res
                 .headers()
                 .get("retry-after")
-                .and_then(|v| v.to_str().ok()?.parse::<i64>().ok())
-                .unwrap_or(300)
-                .clamp(300, 86400);
-            write(gate, &json!({"retry":t+retry}))?;
+                .and_then(|v| v.to_str().ok());
+            let checked = now();
+            let (retry, count) = claude_backoff(checked, header, previous);
+            write(
+                gate,
+                &json!({"checked":checked,"retry":retry,"rate_limits":count}),
+            )?;
+            return Ok(Refresh::RateLimited(retry));
         }
         ensure!(res.status() == 200, "Claude usage HTTP {}", res.status());
         let usage = api_usage(&res.body_mut().read_json()?, t)?;
-        self.record_claude(&usage, t, true)
+        self.record_claude(&usage, t, true)?;
+        Ok(Refresh::Updated)
     }
 
     // Both producers use the same lock and the same per-window precedence.
@@ -205,8 +228,8 @@ impl Profile {
         if !locked {
             return Ok(Refresh::Busy);
         }
-        if epoch(&meta["retry"]).is_some_and(|r| r > t) {
-            anyhow::bail!("Rate limited. Waiting to retry")
+        if let Some(retry) = epoch(&meta["retry"]).filter(|r| *r > t) {
+            return Ok(Refresh::RateLimited(retry));
         }
         if !force
             && (recent(&meta["checked"], 60)
@@ -217,8 +240,7 @@ impl Profile {
             return Ok(Refresh::Cached);
         }
         write(&gate, &json!({"checked":t}))?;
-        self.claude(t, &gate)?;
-        Ok(Refresh::Updated)
+        self.claude(t, &gate, meta["rate_limits"].as_u64().unwrap_or(0))
     }
     fn refresh_codex(
         &self,
@@ -306,6 +328,7 @@ fn valid_cache(v: &V, t: i64) -> bool {
 }
 pub(super) enum Refresh {
     Updated,
+    RateLimited(i64),
     Cached,
     Busy,
     Local(V),
@@ -315,6 +338,22 @@ pub(super) enum Refresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_retry_delay_respects_server_and_repeated_limits() {
+        let t = 1_700_000_000;
+        for (header, previous, delay) in [
+            (None, 0, 300),
+            (Some("60"), 0, 300),
+            (Some("720"), 0, 720),
+            (Some("Tue, 14 Nov 2023 22:33:20 GMT"), 0, 1200),
+            (Some("invalid"), 1, 600),
+            (None, u64::MAX, 900),
+            (Some("90000"), 2, 86400),
+        ] {
+            assert_eq!(claude_backoff(t, header, previous).0, t + delay);
+        }
+    }
 
     #[test]
     fn slow_claude_api_and_statusline_merge_without_refreshing_other_windows() {

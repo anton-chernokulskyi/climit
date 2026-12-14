@@ -32,6 +32,7 @@ fn main() -> Result<()> {
     );
     let arg = args.next().unwrap_or_default();
     match cmd.as_str() {
+        "desktop-bridge" if explicit.is_none() => return bridge::serve(),
         "version" | "--version" | "-v" => {
             println!("climit {VERSION}");
             return Ok(());

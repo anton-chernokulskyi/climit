@@ -61,7 +61,7 @@ jobs:
             node tests/smoke.mjs "$copy/Contents/MacOS/climit-desktop"
           done
       - if: runner.os != 'Linux'
-        run: cargo test --locked --features desktop --bin climit-desktop
+        run: cargo test --locked --features desktop --lib --bin climit-desktop
       - if: runner.os != 'Linux'
         run: cargo clippy --locked --features desktop --all-targets -- -D warnings
       - name: Hash release artifacts

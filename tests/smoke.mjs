@@ -33,7 +33,6 @@ try {
   }
   const cache = join(env.CLAUDE_CONFIG_DIR, "usage-guard");
   mkdirSync(cache, { recursive: true });
-  writeFileSync(join(cache,"refresh.json"),JSON.stringify({checked:t}));
   const agy=join(env.CLIMIT_GEMINI_HOME,"climit");
   mkdirSync(agy,{recursive:true});
   writeFileSync(join(agy,"refresh.json"),JSON.stringify({checked:t}));
@@ -95,6 +94,7 @@ try {
   run("codex","uninstall","hook");
   assert.deepEqual(JSON.parse(readFileSync(hooks)),foreign);
   for (const [damaged, unavailable] of [[null, false], [null, true], [null, false], ["{", false], ['{"hooks":42}', false]]) {
+    writeFileSync(join(cache, "refresh.json"), JSON.stringify(unavailable ? {retry:t+600} : {checked:t}));
     writeFileSync(join(agy, "refresh.json"), JSON.stringify({
       checked: t, error: unavailable ? "Fixture unavailable" : undefined,
     }));

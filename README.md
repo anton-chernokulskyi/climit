@@ -13,17 +13,17 @@ The desktop app and CLI use the same Rust library. Hook installation is optional
 | macOS | Menu bar app and bundled CLI |
 | Windows x64 | Preview. Native tray app and CLI. CI tests the installed app. Manual tray and multi-display testing is pending. |
 | Linux | x64 and ARM64 CLI packages target Ubuntu 22.04 (glibc 2.35 and OpenSSL 3). Build from source on other platforms. |
-| WSL 2 | Run the CLI in the same distribution as the client. The native Windows app reads Windows profiles. |
+| WSL 2 | Use the Linux CLI in the client’s distribution. Beta 2 adds [Windows tray support](#windows-tray-with-wsl-2). |
 
 ## Install and update
 
-**[Download Climit 1.0.0 Beta 1](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.1)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
+**[Download Climit 1.0.0 Beta 2](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.2)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
 
-Install betas manually. Homebrew, the standalone installer and desktop update checks follow stable releases only. Before the first stable release, a desktop update check may report that the feed is unavailable. Hook installation is optional. See the [beta checklist](docs/beta.md) for a short test plan.
+Install betas manually. Homebrew, the standalone installer and desktop update checks follow stable releases only. Beta 1 can show “Could not check GitHub Releases” while the stable feed is empty. Beta 2 checks the public GitHub release list when the stable manifest is unavailable during a prerelease check. Hook installation is optional. See the [beta checklist](docs/beta.md) for a short test plan.
 
 **Desktop.** On macOS open the Universal DMG, drag Climit into Applications and start it there. On Windows use the x64 setup EXE. The Mac app is ad-hoc signed with no Apple notarization. Windows builds lack Authenticode. OS security checks may warn or block installation. If you cannot verify a download, build from reviewed source. Do not disable system security checks.
 
-In a direct desktop installation choose Settings → Check for updates. Daily checks are opt-in. The app contacts GitHub for the stable release manifest and installs only after confirmation and Tauri signature verification. Source and Homebrew installations use their own update method.
+In a direct desktop installation choose Settings → Check for stable updates. Daily checks are opt-in. The app contacts GitHub for the stable release manifest and installs only after confirmation and Tauri signature verification. Source and Homebrew installations use their own update method.
 
 **Homebrew.** After the first stable [tap](https://github.com/anton-chernokulskyi/homebrew-tap) sync, choose the app with its CLI or the standalone CLI. Both provide the same command. Remove integrations and uninstall the current package before switching.
 
@@ -49,7 +49,7 @@ Use `sh install-cli.sh --upgrade` for a managed binary. After removing any hooks
 
 ```sh
 openssl dgst -sha256 -verify release/checksums.pem -signature SHA256SUMS.sig SHA256SUMS
-openssl dgst -sha256 Climit-1.0.0-beta.1-macOS-universal.dmg
+openssl dgst -sha256 Climit-1.0.0-beta.2-macOS-universal.dmg
 ```
 
 See [changes](CHANGELOG.md), [contributing](CONTRIBUTING.md) and [publishing](docs/releases.md).
@@ -67,6 +67,24 @@ npm run desktop -- --bundles app
 On Windows replace the last command with `npm run desktop -- --bundles nsis`. The app and installer are written to `target/release/bundle`. The standalone CLI lives in `target/release`. On macOS you can also run the bundled CLI at `/Applications/Climit.app/Contents/MacOS/climit`.
 
 On macOS and Linux, `sh install.sh` in a checkout installs the standalone CLI to `~/.local/bin`. It leaves existing files and symlinks untouched. See [migration from the shell preview](docs/migration.md) if you have an earlier installation.
+
+## Windows tray with WSL 2
+
+**Preview in Beta 2.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
+
+1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports Beta 2.
+2. In the Windows tray app, open **Settings → Environment → Find WSL distributions**. Select a trusted distribution. Climit checks the Linux CLI before saving the choice.
+3. Check the distribution name in the panel header. Usage, history, guard settings, integrations and handoffs now use that Linux profile. Enable hooks separately if desired. Theme, startup and app updates stay on Windows.
+
+The app remembers one environment. While selected, refreshes can start WSL and keep it running. **Switch to Windows** stops new WSL polling. Existing hooks in either environment remain installed and no data is migrated. Windows folder drops and Show in Explorer are unavailable for Linux handoffs.
+
+If the connection fails, run `wsl.exe --list --quiet` in PowerShell. With the correct distribution name, test the bridge without querying a provider.
+
+```powershell
+'{"op":"probe"}' | wsl.exe --distribution Ubuntu-24.04 --cd '~' --exec ./.local/bin/climit desktop-bridge
+```
+
+Expect JSON with protocol 1 and the CLI version. The bridge runs without a login shell, so custom paths set only in shell startup files are unavailable. For a live transport test on Windows, set `$env:CLIMIT_TEST_DISTRO = 'Ubuntu-24.04'` and run `cargo test --locked --features desktop --lib live_wsl_probe -- --ignored` from the checkout.
 
 ## Connect your clients
 
@@ -122,6 +140,8 @@ The JSON field `refresh` reports `updated`, `cached`, `local` (current rollout w
 Codex selects events by timestamp within a bounded file tail (64 KiB, extended to 4 MiB when either window is missing). A later line wins a timestamp tie. Partial events can use earlier observations from the same uninterrupted period of the plan in that log. A plan change ends that period even if the earlier plan later returns. Each window keeps its own observation time and reset. An older missing window outside the search range stays unknown. It does not fill a missing window from a different session log. An unreadable or malformed cache can be recovered when a usable measurement exists. A write failure reports a refresh error while the hook can still act on a fresh measurement in memory. A forced refresh can reuse fresh cached usage. It fails if only expired or stale windows remain.
 
 Use `doctor` to investigate invalid settings. TOML syntax errors report the location when available and omit the source line. Unknown Climit settings stay on disk and are omitted from public configuration output. Hooks skip malformed optional history, notifications, warning or handoff settings for that invocation. An ambiguous guard configuration such as duplicate keys or an invalid stop threshold produces an error. Clients can handle hook errors differently. Climit leaves these files unchanged.
+
+When Claude rate-limits usage checks (HTTP 429), Climit keeps the original observation times and reports `retry_at` as Unix seconds. Repeated limits increase the minimum wait from 5 to 10 to 15 minutes. A longer Retry-After delay takes precedence up to 24 hours. Manual refresh respects this wait. Other providers continue independently.
 
 Claude updates the five-hour and weekly windows independently. A missing, expired or invalid window cannot replace a live reading. The API request start time and status-line receipt time are compared per window. If timestamps tie, the last accepted write wins. Without a client timestamp, two still-valid status-line readings can only be ordered by arrival.
 

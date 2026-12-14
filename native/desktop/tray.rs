@@ -86,6 +86,13 @@ pub(super) fn reading(data: &V, mode: &str) -> Reading {
     } else {
         tips.join("\n")
     };
+    if let Some(name) = data["wsl"].as_str() {
+        res.tooltip = format!(
+            "WSL · {}\n{}",
+            name.chars().take(32).collect::<String>(),
+            res.tooltip
+        );
+    }
     res.title = match mode {
         "icon" => String::new(),
         "both" if !labels.is_empty() => labels.join(" · "),

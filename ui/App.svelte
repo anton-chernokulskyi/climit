@@ -33,7 +33,14 @@
     updateMessage = "";
     if (silent) localStorage.lastCheck = String(Date.now());
     try {
-      available = await invoke("check_update");
+      const result = await invoke("check_update");
+      if (result?.status === "prereleases_only") {
+        available = null;
+        if (!silent)
+          updateMessage = "No stable release yet. Beta updates are available manually on GitHub.";
+        return;
+      }
+      available = result;
       if (!silent) {
         if (available && page === "settings" && !dialog) openDialog("update");
         else if (!available) updateMessage = "Up to date";
@@ -141,7 +148,7 @@
         initial = false;
         await tick();
         const { smoke } = await import("./smoke");
-        await smoke(data, go, back, openDialog);
+        await smoke(data, go, back, openDialog, () => saving);
       }
     } catch (e) {
       error = String(e);
@@ -153,14 +160,50 @@
         });
     }
   }
+  // Keep the steppers responsive even when a WSL round trip is slow.
+  // Only the final pending value for each control needs another write.
+  let drafts = {}, saving;
+  const edits = new Map();
+  async function flushSteps() {
+    try {
+      do {
+        while (edits.size) {
+          const [id, action] = edits.entries().next().value;
+          edits.delete(id);
+          try {
+            await invoke("action", action);
+          } catch (e) {
+            error = String(e);
+            scroll.scrollTop = 0;
+          }
+        }
+        await poll();
+      } while (edits.size);
+    } finally {
+      drafts = {};
+      saving = null;
+    }
+  }
   async function act(key, value = true, name = product) {
     if (busy) return;
-    busy = true;
+    const action = { name, key, value, wsl: data.wsl ?? null };
     error = "";
+    if (["stop", "warn_gap", "pace_slack"].includes(key)) {
+      drafts[name] = { ...drafts[name], [key]: value };
+      edits.set(name + "/" + key, action);
+      saving ??= flushSteps();
+      return saving;
+    }
+    busy = true;
     try {
-      await invoke("action", { name, key, value });
+      if (saving) await saving;
+      await invoke("action", action);
       if (key === "quit") return;
       await poll();
+      if (key === "source") {
+        dropped = feedback = "";
+        await open("home");
+      }
       if (["defaults", "pause_until"].includes(key)) closeDialog();
       if (key === "retry" || key === "refresh")
         note(
@@ -173,6 +216,7 @@
       return true;
     } catch (e) {
       error = String(e);
+      if (key === "source") scroll.scrollTop = 0;
       await poll();
     } finally {
       busy = false;
@@ -301,7 +345,7 @@
     );
     poll();
     const loop = setInterval(() => {
-      if (!document.hidden || data.smoke) poll();
+      if (!saving && (!document.hidden || data.smoke)) poll();
     }, 2500);
     return () => {
       clearInterval(loop);
@@ -316,7 +360,7 @@
 <div class="panel" bind:this={root} tabindex="-1">
   <header inert={!!dialog}>
     {#if page === "home"}
-      Climit
+      {#if data.wsl}<span class="truncate" title={data.wsl}>WSL · {data.wsl}</span>{:else}Climit{/if}
       <aside>
         {#each tools as [key, title]}
           <button
@@ -366,7 +410,13 @@
       {#key page}
         <div class="enter" class:inside={page !== "home" || welcome}>
           {#if page === "home"}
-            {#if welcome}
+            {#if data.wsl && clients.every((c) => data[c]?.bridge_error)}
+              <div class="group">
+                <h4>WSL unavailable</h4>
+                <p>{data.claude.error}</p>
+                <button class="blue" on:click={() => go("settings")}>Change environment</button>
+              </div>
+            {:else if welcome}
               <div class="welcome">
                 <img src={logo} width="46" alt="" />
                 <h1>No clients found</h1>
@@ -374,6 +424,11 @@
                   Open a supported client and sign in, then check again.
                   Monitoring works without hooks.
                 </p>
+                {#if data.windows}
+                  <button class="blue" on:click={() => go("settings")}>
+                    {data.wsl ? "Change environment" : "Connect to WSL"}
+                  </button>
+                {/if}
                 {#each clients as id}<button
                     class="link"
                     on:click={() => go("profile", id)}
@@ -400,6 +455,7 @@
               bind:count={recordCount}
               bind:detail={recordDetail}
               windows={data.windows}
+              wsl={data.wsl ?? null}
               bind:dropped
               dismiss={pop}
             />
@@ -411,6 +467,7 @@
               {act}
             />
           {:else}<Settings
+              draft={drafts[product]}
               s={current}
               {product}
               {page}
@@ -484,7 +541,7 @@
       </button>
     {:else if alert && alert !== "off"}
       <span class={alert}>{states[alert]}</span>
-      {#if alert === "stale"}<button
+      {#if alert === "stale" && !data[alertId]?.retry_at}<button
           on:click={() => act("retry", true, alertId)}
         >
           Retry
@@ -495,7 +552,9 @@
       {:else}<button on:click={() => go("details", alertId)}>
           Details
         </button>{/if}
-    {:else if problemId}<span>{problem(data[problemId])}</span><button
+    {:else if problemId}<span>{data[problemId].retry_at && problem(data[problemId]) === "Rate limited"
+          ? "Auto-retry after " + when(data[problemId].retry_at)
+          : problem(data[problemId])}</span><button
         on:click={() => go("details", problemId)}
       >
         Details

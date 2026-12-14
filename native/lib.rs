@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod antigravity;
+pub mod bridge;
 mod codex;
 pub mod handoff;
 mod hooks;
@@ -263,8 +264,20 @@ impl Profile {
         let t = now();
         let history = history && c["history"] != false;
         use providers::Refresh;
+        let mut retry_at = None;
         let (mode, error, local) = if self.detected() {
             match self.refresh(transcript, force, t) {
+                Ok(Refresh::RateLimited(until)) => {
+                    retry_at = Some(until);
+                    let when = chrono::DateTime::from_timestamp(until, 0)
+                        .map(|d| d.to_rfc3339())
+                        .unwrap_or_else(|| until.to_string());
+                    (
+                        "error",
+                        Some(format!("Claude usage HTTP 429. Next check after {when}")),
+                        None,
+                    )
+                }
                 Ok(Refresh::Updated) => ("updated", None, None),
                 Ok(Refresh::Cached) => ("cached", None, None),
                 Ok(Refresh::Busy) => ("busy", None, None),
@@ -293,6 +306,9 @@ impl Profile {
         let (mut s, decision) = evaluate(self.name, &c, &u, t, model);
         s["refresh"] = json!(mode);
         s["error"] = json!(error);
+        if let Some(until) = retry_at {
+            s["retry_at"] = json!(until);
+        }
         s["settings"] = c;
         if !history {
             return Ok((s, decision));

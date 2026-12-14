@@ -42,7 +42,7 @@
       {:else}<span class="note" title={g?.error || issue}>
           {issue === "Sign in required"
             ? "Sign in to " + names[id] + ", then retry."
-            : s.settings
+            : s.retry_at ? "Waiting for usage data." : s.settings
               ? "No fresh usage. Open details to retry."
               : "Open details to check your configuration."}
         </span>{/if}
@@ -59,11 +59,8 @@
       </small>
     {/if}
     {#if s.paused_until}<small>Paused until {when(s.paused_until, true)}</small>
-    {:else if issue && s.error && id !== "antigravity" && s.week}<small
-        class="note truncate"
-        title={s.error}
-      >
-        {issue}
+    {:else if s.retry_at && s.updated_at && s.alert !== "stale"}<small>
+        Last reading · {when(s.updated_at)}
       </small>{/if}
   </button>
 {/each}

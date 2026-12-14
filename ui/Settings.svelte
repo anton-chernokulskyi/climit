@@ -1,4 +1,5 @@
 <script>
+  import Environment from "./Environment.svelte";
   import Icon from "./Icon.svelte";
   import { clients, logos, names } from "./view";
   export let s;
@@ -18,7 +19,9 @@
     updateMessage = "",
     check = undefined,
     setAutomatic = undefined;
-  $: cfg = s?.settings;
+  export let draft = undefined;
+  $: cfg = draft && s?.settings ? { ...s.settings, ...draft } : s?.settings;
+  $: warnAt = cfg && Math.max(0, cfg.stop - cfg.warn_gap);
   async function toggle(key, control) {
     const value = control.checked;
     if (!(await act(key, value))) control.checked = !value;
@@ -67,25 +70,28 @@
       />
     </label>
     {#if data.channel === "direct"}
-      <label title="Check GitHub Releases once a day">
-        <Icon name="refresh" />Check daily for updates<input
+      <label title="Check GitHub for stable releases once a day">
+        <Icon name="refresh" />Check daily for stable updates<input
           type="checkbox"
           checked={automatic}
           on:change={(e) => setAutomatic(e.currentTarget.checked)}
         />
       </label>
-      <button class="blue" disabled={checking} on:click={check}>
+      <button data-check-updates class="blue" disabled={checking} on:click={check}>
         {checking
           ? "Checking GitHub…"
           : available
             ? "Update to " + available.version
-            : "Check for updates"}
+            : "Check for stable updates"}
       </button>
       {#if updateMessage}<p role="status">{updateMessage}</p>{/if}
     {:else if data.channel === "brew"}<p class="selectable">
         Managed by Homebrew · brew upgrade --cask climit
       </p>{/if}
   </div>
+  {#if data.windows}
+    <Environment current={data.wsl} {act} {busy} />
+  {/if}
   <div class="group">
     <h4>Providers</h4>
     {#each clients as id}
@@ -125,7 +131,7 @@
           on:change={(e) => toggle("enabled", e.currentTarget)}
         />
       </label>
-      {#each [["stop", "Stop at", cfg.stop, 1, 100, "stop"], ["warn_gap", "Warn at", s.warn_at ?? Math.max(0, cfg.stop - cfg.warn_gap), Math.max(0, cfg.stop - 50), cfg.stop, "bell"]] as [key, title, n, min, max, icon]}
+      {#each [["stop", "Stop at", cfg.stop, 1, 100, "stop"], ["warn_gap", "Warn at", warnAt, Math.max(0, cfg.stop - 50), cfg.stop, "bell"]] as [key, title, n, min, max, icon]}
         <div class="setting">
           <Icon name={icon} />{title}
           <span class="step">

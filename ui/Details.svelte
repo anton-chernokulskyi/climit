@@ -12,13 +12,17 @@
       {#if problem(s) === "Sign in required"}<p>
           Sign in using the provider’s client before trying again.
         </p>{/if}
-      {#if s.error}<p class="selectable">{s.error}</p>{/if}
+      {#if s.retry_at}<p>
+          Claude temporarily limited usage checks (HTTP 429). Climit will retry
+          automatically after {new Date(s.retry_at * 1000).toLocaleString()}.
+        </p>
+      {:else if s.error}<p class="selectable">{s.error}</p>{/if}
       {#if !s.settings}<p>
           Settings could not be loaded. The file is unchanged.
         </p>{/if}
-      <button class="blue" disabled={busy} on:click={() => act("retry")}>
+      {#if !s.retry_at}<button class="blue" disabled={busy} on:click={() => act("retry")}>
         {busy ? "Refreshing…" : "Retry"}
-      </button>
+      </button>{/if}
     </div>
   {/if}
   {#each pools(s) as g}

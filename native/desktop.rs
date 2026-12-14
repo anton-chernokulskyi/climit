@@ -20,8 +20,11 @@ fn cli() -> PathBuf {
 }
 #[path = "desktop/tray.rs"]
 mod indicator;
+#[path = "desktop/source.rs"]
+mod source;
 #[path = "desktop/updates.rs"]
 mod updates;
+use bridge::Request;
 type Point = tauri::PhysicalPosition<f64>;
 
 #[derive(Clone, Copy)]
@@ -69,6 +72,7 @@ fn tray_coordinates_use_the_clicked_screen_scale() {
 #[derive(Default)]
 struct Cache {
     data: Mutex<V>,
+    actions: Mutex<()>,
     mode: Mutex<String>,
     refresh: [Mutex<()>; PRODUCTS.len()],
     drawing: Mutex<()>,
@@ -97,20 +101,24 @@ fn update_client(app: &AppHandle, name: &str, force: bool) {
     let state = app.state::<Cache>();
     let index = PRODUCTS.iter().position(|k| *k == name).unwrap();
     let _guard = state.refresh[index].lock().unwrap();
-    let res = (|| -> anyhow::Result<V> {
-        let p = Profile::new(name)?;
-        let mut s = p.snapshot("", None, force).unwrap_or_else(
-            |e| json!({"state":"unknown","error":e.to_string(),"settings":p.config().ok()}),
-        );
-        s["detected"] = json!(p.detected());
-        s["installed"] = p.installed(&cli());
-        Ok(s)
-    })();
-    let s = res.unwrap_or_else(|e| json!({"error":e.to_string(),"state":"unknown"}));
+    let selected = source::selected(&state);
+    let res = source::request(
+        selected.as_deref(),
+        Request::Snapshot {
+            name: name.into(),
+            force,
+        },
+    );
+    let s = res.unwrap_or_else(
+        |e| json!({"error":e.to_string(),"state":"unknown","bridge_error":selected.is_some()}),
+    );
     // Native tray calls can wait on the main thread. Release the data mutex
     // before contacting it so the webview can always read the latest values.
     let (previous, current) = {
         let mut data = state.data.lock().unwrap();
+        if data["wsl"].as_str() != selected.as_deref() {
+            return;
+        }
         let previous = std::mem::replace(&mut data[name], s);
         (previous, compact(&data[name]))
     };
@@ -169,7 +177,7 @@ fn compact(v: &V) -> V {
     )
 }
 fn overview(data: &V) -> V {
-    let mut out = json!({});
+    let mut out = json!({"wsl":data["wsl"]});
     for name in PRODUCTS {
         if !data[name].is_null() {
             out[name] = compact(&data[name]);
@@ -208,7 +216,13 @@ fn snapshot(app: AppHandle, history: bool) -> V {
     v
 }
 #[tauri::command]
-async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(), String> {
+async fn action(
+    app: AppHandle,
+    wsl: Option<String>,
+    name: String,
+    key: String,
+    value: V,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
         match key.as_str() {
             "smoke_error" if std::env::args().any(|a| a == "--smoke-test") => {
@@ -238,23 +252,30 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
                 }
             }
             _ => {
-                let p = Profile::new(&name)?;
-                match key.as_str() {
-                    "refresh" | "retry" => (),
-                    "defaults" => p.reset_controls()?,
-                    "hook" | "status" => {
-                        anyhow::ensure!(
-                            value != true || cli().is_file(),
-                            "CLI missing from app folder"
-                        );
-                        p.integrate(&cli(), &key, value == true)?
-                    }
-                    _ => p.change(&key, value)?,
+                let state = app.state::<Cache>();
+                let _action = state.actions.lock().unwrap();
+                anyhow::ensure!(
+                    source::selected(&state) == wsl,
+                    "Source changed. Try again."
+                );
+                if key == "source" {
+                    return source::switch(&app, &value);
+                }
+                anyhow::ensure!(PRODUCTS.contains(&name.as_str()), "Unknown provider");
+                if !matches!(key.as_str(), "retry" | "refresh") {
+                    source::request(
+                        wsl.as_deref(),
+                        Request::Change {
+                            name: name.clone(),
+                            key: key.clone(),
+                            value,
+                        },
+                    )?;
                 }
                 if key == "refresh" {
                     update(&app, true)
                 } else {
-                    update_client(&app, p.name, key == "retry")
+                    update_client(&app, &name, key == "retry")
                 }
             }
         }
@@ -266,17 +287,29 @@ async fn action(app: AppHandle, name: String, key: String, value: V) -> Result<(
 }
 
 #[tauri::command]
-async fn records(folder: Option<String>, id: Option<String>) -> Result<V, String> {
+async fn records(
+    app: AppHandle,
+    wsl: Option<String>,
+    folder: Option<String>,
+    id: Option<String>,
+) -> Result<V, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        handoff::browse(folder.as_deref(), id.as_deref()).map_err(|e| e.to_string())
+        if source::selected(&app.state::<Cache>()) != wsl {
+            return Err("Source changed".into());
+        }
+        source::request(wsl.as_deref(), Request::Records { folder, id }).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn reveal(folder: String, id: String) -> Result<(), String> {
+async fn reveal(app: AppHandle, folder: String, id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        anyhow::ensure!(
+            source::selected(&app.state::<Cache>()).is_none(),
+            "Open Linux folders within WSL"
+        );
         let dir = handoff::record_dir(&folder, &id)?;
         #[cfg(target_os = "macos")]
         let mut cmd = std::process::Command::new("/usr/bin/open");
@@ -421,10 +454,12 @@ fn main() {
             fit,
             records,
             reveal,
+            source::distributions,
             updates::check_update,
             updates::install_update
         ])
         .setup(|app| {
+            source::restore(app.handle());
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             #[cfg(target_os = "macos")]
@@ -485,7 +520,9 @@ fn main() {
         })
         .on_window_event(|w, e| match e {
             tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
-                if paths.len() == 1 && paths[0].is_dir() =>
+                if paths.len() == 1
+                    && source::selected(&w.state::<Cache>()).is_none()
+                    && paths[0].is_dir() =>
             {
                 *w.state::<Cache>().dropped.lock().unwrap() = paths[0].to_str().map(String::from);
                 if let Some(view) = w.get_webview_window("main") {

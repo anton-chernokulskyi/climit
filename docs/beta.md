@@ -1,8 +1,10 @@
-# Climit Beta 1 checklist
+# Climit Beta 2 checklist
 
 Try these during a normal week. Skip integrations you do not use. Keep the same app path throughout the test.
 
-- [ ] Verify the signed download. Confirm the app and bundled CLI report 1.0.0-beta.1. Check that the panel opens on the clicked display and follows the selected theme.
+- [ ] Verify the signed download. Confirm the app and bundled CLI report 1.0.0-beta.2. Check that the panel opens on the clicked display and follows the selected theme.
+- [ ] Change a limit several times in quick succession. Check that switches stay steady and the final percentage persists after reopening the panel.
+- [ ] On Windows with WSL, [connect a distribution](../README.md#windows-tray-with-wsl-2), reopen the app, check the selected profile and switch back to Windows. Confirm the histories and hooks remain separate.
 - [ ] Compare usage and resets with each client's own readings. Check the tray indicator when only a weekly window is available.
 - [ ] Run two sessions in different projects or worktrees. Check that each handoff stays with the correct session and that saved summaries are distinguishable from automatic snapshots.
 - [ ] For hooks you choose to enable, restart the client and check its hook list. Observe warnings and stops if they occur naturally. Avoid spending quota just to reach a threshold.

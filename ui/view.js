@@ -53,6 +53,7 @@ export function problem(s) {
   if (!s?.settings) return "Check settings";
   if (s.installed?.errors?.hook || s.installed?.errors?.status)
     return "Check integration";
+  if (s.retry_at) return "Rate limited";
   if (s.error)
     return /\b401\b|\b403\b|sign in|login|credential|authenticat/i.test(s.error)
       ? "Sign in required"

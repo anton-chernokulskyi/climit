@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { tick } from "svelte";
-export async function smoke(data, go, back, openDialog) {
+export async function smoke(data, go, back, openDialog, pendingSteps) {
   const check = (ok, message) => {
     if (!ok) throw Error(message);
   };
@@ -26,6 +26,27 @@ export async function smoke(data, go, back, openDialog) {
     Boolean(data.codex.installed?.errors?.hook) === data.expect_hook_error,
     "hook status",
   );
+  const claude = document.querySelector(".client.claude");
+  if (data.expect_source_error) {
+    check(
+      data.claude.retry_at &&
+        claude.querySelector(".flag")?.textContent.trim() === "Rate limited" &&
+        claude.textContent.includes("Last reading") &&
+        !claude.textContent.includes("Update failed"),
+      "Claude cooldown keeps cached meters visible",
+    );
+    await go("details", "claude");
+    check(
+      document.body.innerText.includes("HTTP 429") &&
+        !Array.from(document.querySelectorAll("button")).some(
+          (button) => button.textContent.trim() === "Retry",
+        ),
+      "Claude cooldown explains automatic retry",
+    );
+    await go("home");
+  } else {
+    check(!claude.textContent.includes("Rate limited"), "Claude cache available");
+  }
   await openDialog("pause");
   check(
     document.querySelectorAll(".sheet .link").length === 3,
@@ -109,15 +130,14 @@ export async function smoke(data, go, back, openDialog) {
     !data.expected_channel || data.expected_channel === data.channel,
     "package channel",
   );
-  const checkButton = document.querySelector(
-    '[title="Check GitHub Releases once a day"]',
-  );
+  const checkButton = document.querySelector("button[data-check-updates]");
   check(Boolean(checkButton) === (data.channel === "direct"), "update channel");
   check(
     document.body.innerText.includes("Managed by Homebrew") ===
       (data.channel === "brew"),
     "brew update channel",
   );
+  check(!!document.querySelector("[data-environment]") === data.windows, "environment");
   check(document.querySelectorAll("select").length === 2, "appearance");
   await go("profile", "codex");
   check(document.querySelectorAll(".step").length === 3, "thresholds");
@@ -135,6 +155,21 @@ export async function smoke(data, go, back, openDialog) {
       ),
     "switch alignment",
   );
+  const stop = data.codex.settings.stop;
+  for (const [direction, expected] of [["Decrease", stop - 3], ["Increase", stop]]) {
+    const button = document.querySelector('[aria-label="' + direction + ' Stop at"]');
+    for (let i = 0; i < 3; i++) {
+      button.click();
+      await tick();
+      check(switches.every((el) => el.isConnected && !el.disabled &&
+        getComputedStyle(el).opacity === "1"), "stable switches during edits");
+    }
+    check(document.querySelector(".step output").textContent === expected + "%", "rapid steps");
+    await pendingSteps();
+    await tick();
+    const saved = await invoke("snapshot", { history: false });
+    check(saved.codex.settings.stop === expected, "persisted steps");
+  }
   await openDialog("integration");
   if (data.expect_hook_error) {
     check(

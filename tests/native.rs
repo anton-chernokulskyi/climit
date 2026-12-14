@@ -1901,3 +1901,92 @@ fn weekly_only_plan_ignores_the_previous_short_window() {
         assert!(text.contains(&format!("week {week}%")) && !text.contains("5h"));
     }
 }
+
+#[test]
+fn claude_cooldown_keeps_observation_and_blocks_forced_refresh() {
+    let e = Env::new();
+    let d = e.0.path().join("claude");
+    let gate = d.join("usage-guard/refresh.json");
+    let t = now();
+    let meta = json!({"retry":t+600});
+    climit::write(&gate, &meta).unwrap();
+    climit::write(
+        &d.join("usage.json"),
+        &json!({"at":t-240,"api_at":t-240,"seven_day":{"used_percentage":7}}),
+    )
+    .unwrap();
+    let sample: V = serde_json::from_str(&e.cmd("claude json")).unwrap();
+    assert_eq!(sample["retry_at"], t + 600);
+    assert_eq!(sample["updated_at"], t - 240);
+    assert_eq!(sample["week"]["used_percentage"], 7.0);
+    assert!(e.fails("claude refresh").contains("429"));
+    assert_eq!(climit::read(&gate).unwrap(), meta);
+
+    // A fresh cache after the deadline must clear the UI state without a request.
+    climit::write(&gate, &json!({"retry":t-1,"checked":t})).unwrap();
+    let recovered: V = serde_json::from_str(&e.cmd("claude json")).unwrap();
+    assert_eq!(recovered["refresh"], "cached");
+    assert!(recovered["error"].is_null());
+    assert!(recovered.get("retry_at").is_none());
+}
+
+#[test]
+fn desktop_bridge_isolates_profiles_and_integrations() {
+    let a = Env::new();
+    let b = Env::new();
+    let send = |e: &Env, body: V| {
+        let reply: V = serde_json::from_str(&e.run("desktop-bridge", body)).unwrap();
+        assert_eq!(reply["protocol"], 1);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["data"].clone()
+    };
+    assert_eq!(send(&a, json!({"op":"probe"})), climit::VERSION);
+    a.event("a", 0, 72);
+    b.event("b", 0, 30);
+    let get = |e: &Env| send(e, json!({"op":"snapshot","name":"codex","force":false}));
+    let change = |key: &str, value: V| {
+        send(
+            &a,
+            json!({"op":"change","name":"codex","key":key,"value":value}),
+        )
+    };
+    change("stop", json!(70));
+    assert_eq!(get(&a)["state"], "stop");
+    assert_ne!(get(&b)["settings"]["stop"], 70);
+    change("hook", json!(true));
+    assert_eq!(get(&a)["installed"]["hook"], true);
+    assert_eq!(get(&b)["installed"]["hook"], false);
+    change("hook", json!(false));
+    assert_eq!(get(&a)["installed"]["hook"], false);
+    a.cmd("codex checkpoint");
+    let rows = send(&a, json!({"op":"records"}));
+    let row = &rows["records"][0];
+    assert!(row["id"].is_string());
+    let doc = send(
+        &a,
+        json!({"op":"records","folder":row["project"],"id":row["id"]}),
+    );
+    assert_eq!(doc["summary_error"], false);
+    assert_eq!(send(&b, json!({"op":"records"}))["records"], json!([]));
+}
+
+#[test]
+fn desktop_bridge_rejects_invalid_requests() {
+    let e = Env::new();
+    for body in [
+        json!({"op":"exec"}),
+        json!({"op":"records","unexpected":true}),
+        json!({"op":"records","folder":"a".repeat(65536)}),
+    ] {
+        assert!(!e.output("desktop-bridge", body).status.success());
+    }
+    for body in [
+        json!({"op":"change","name":"codex","key":"hook","value":"true"}),
+        json!({"op":"change","name":"codex","key":"command","value":"echo"}),
+        json!({"op":"snapshot","name":"../foo","force":true}),
+    ] {
+        let res: V = serde_json::from_str(&e.run("desktop-bridge", body)).unwrap();
+        assert!(res["error"].is_string());
+        assert!(res.get("data").is_none());
+    }
+}
