@@ -109,7 +109,7 @@ jobs:
           version=$(cat VERSION)
           args=()
           if [[ "$version" == *-* ]]; then args+=(--prerelease); fi
-          node -p "require('./packages/latest.json').notes" > notes.txt
+          node release/github-notes.mjs packages/latest.json > notes.txt
           title="${version/-beta./ Beta }"
           title="${title/-rc./ RC }"
           gh release create "v$version" --target "$GITHUB_SHA" --draft "${args[@]}" --title "Climit $title" --notes-file notes.txt packages/*

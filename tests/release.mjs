@@ -116,6 +116,14 @@ try {
       );
     }
     run("node", "release/sign.mjs", v);
+    const manifest = v + "/latest.json";
+    const original = read(manifest);
+    const notes = run("node", "release/github-notes.mjs", manifest);
+    const link = "**[Latest README and screenshots](https://github.com/anton-chernokulskyi/climit/blob/main/README.md)**";
+    assert.equal(notes, link + "\n\nFixtures only.");
+    assert.equal(read(manifest), original);
+    write("repeat.json", JSON.stringify({ notes }));
+    assert.equal(run("node", "release/github-notes.mjs", "repeat.json"), notes);
     env.FIXTURE = p(v);
     if (v.includes("-")) {
       assert.throws(() => run("ruby", "release/tap/update.rb", v), /Expected one stable version/);
