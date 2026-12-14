@@ -13,13 +13,38 @@ Two Actions secrets in the main repository sign releases. Keep encrypted offline
 
 Loss of an updater key can require manual reinstallation. Ship a transition release signed by the old key with the new public key before retiring an uncompromised key. Rotate the checksum public key in the installer, main repository and tap together. If compromised, stop publishing and announce recovery through an independently verified channel.
 
+## Between releases
+
+Keep completed user-facing changes in [CHANGELOG.md](../CHANGELOG.md) under
+`## Unreleased`. Include the entry with the change. Group entries under Added,
+Changed or Fixed as needed. Keep the current version until the next release is chosen.
+
+## Continuous integration
+
+Pushes to main and pull requests run the Rust tests, lint checks and frontend
+build. macOS and Windows also run the desktop checks against development
+binaries. A newer push supersedes older checks on the same branch or PR.
+Tags and changes limited to Markdown or `docs/` skip automatic runs.
+
+Use **Actions → test → Run workflow** to exercise the full source builds,
+installers, archives and disposable signing fixtures without creating a release.
+Manual runs have independent concurrency groups. Only main writes Rust
+dependency caches, separated by job and runner platform.
+
+**Prepare release** starts direct packages and source bundle checks in parallel
+after validating the revision. It waits for the main push checks for that exact
+commit and reuses a successful result. Missing, skipped or cancelled checks run
+again. A failed push check blocks the draft. Rerun that check after a transient
+failure. Signing requires successful tests and packages from the selected
+revision. Only packages built by the current release run enter the signing job.
+
 ## Prepare a draft
 
 Work on main with a reviewed, clean checkout. Use patch versions for fixes, minor versions for backwards-compatible features and major versions for breaking CLI, config or data changes. For test builds use a suffix like `-beta.1` or `-rc.1`. Prereleases stay out of the stable feed and tap.
 
-1. For a version change run `npm run version:prepare -- 1.0.1`. This updates VERSION, Rust and npm metadata and lockfiles. Tauri inherits Cargo's version. Add a matching `## 1.0.1` section to CHANGELOG.md.
+1. For a version change run `npm run version:prepare -- 1.0.1`. This updates VERSION, Rust and npm metadata and lockfiles. Tauri inherits Cargo's version. Move the ready entries from `## Unreleased` into a matching `## 1.0.1` section immediately below it. Leave `## Unreleased` in place. Review the versioned section as it becomes the GitHub release notes.
 2. Run `npm run version:check` and the [contributor checks](../CONTRIBUTING.md). Review, commit and push the source yourself. No release script commits or pushes the main repository.
-3. For the beta run `npm run release -- 1.0.0-beta.2` with gh authenticated to the maintainer account. Alternatively dispatch **Prepare release** on main with the exact version and full main commit SHA. This requires the workflow already on GitHub.
+3. For this example run `npm run release -- 1.0.1` with gh authenticated to the maintainer account. Alternatively dispatch **Prepare release** on main with the exact version and full main commit SHA. This requires the workflow already on GitHub.
 4. Actions checks the revision and tag availability, runs the test matrix, builds platform packages and verifies signatures. Review the resulting **draft**, the target SHA, notes, checksums and test logs. Delete a failed draft before retrying. Never reuse a published version.
 5. Check fresh installs, updates from the previous release, login launch, native tray actions, integration paths and removal on the target systems. Use temporary profiles. Windows installation tests require disposable GitHub-hosted runners. For the first release, exercise the update scenario with test versions and disposable keys. Record any untested platforms explicitly.
 6. Only **Publish release** makes the draft public and creates the release tag. Keep a prerelease marked as such. For a stable release confirm it is marked latest. Verify the public download URLs and `latest.json`. Consider GitHub immutable releases to prevent later replacement.

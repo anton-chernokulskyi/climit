@@ -1,4 +1,5 @@
 <script>
+  import LimitSlider from "./LimitSlider.svelte";
   import Environment from "./Environment.svelte";
   import Icon from "./Icon.svelte";
   import { clients, logos, names } from "./view";
@@ -21,7 +22,6 @@
     setAutomatic = undefined;
   export let draft = undefined;
   $: cfg = draft && s?.settings ? { ...s.settings, ...draft } : s?.settings;
-  $: warnAt = cfg && Math.max(0, cfg.stop - cfg.warn_gap);
   async function toggle(key, control) {
     const value = control.checked;
     if (!(await act(key, value))) control.checked = !value;
@@ -93,6 +93,11 @@
     <Environment current={data.wsl} {act} {busy} />
   {/if}
   <div class="group">
+    <button class="link" data-prompt-settings on:click={() => go("prompt")}>
+      <Icon name="handoff" />Handoff<small>Prompt</small><Icon name="right" />
+    </button>
+  </div>
+  <div class="group">
     <h4>Providers</h4>
     {#each clients as id}
       <button class="link" on:click={() => go("profile", id)}>
@@ -131,60 +136,42 @@
           on:change={(e) => toggle("enabled", e.currentTarget)}
         />
       </label>
-      {#each [["stop", "Stop at", cfg.stop, 1, 100, "stop"], ["warn_gap", "Warn at", warnAt, Math.max(0, cfg.stop - 50), cfg.stop, "bell"]] as [key, title, n, min, max, icon]}
-        <div class="setting">
-          <Icon name={icon} />{title}
-          <span class="step">
+      <LimitSlider {cfg} {busy} {act} />
+    </div>
+    <div class="group">
+      <label>
+        <Icon name="day" />Usage pacing<select
+          data-pacing
+          disabled={busy}
+          value={cfg.pace}
+          on:change={(e) => pacing(e.currentTarget)}
+        >
+          {#each ["Off", "Warn", "Stop"] as v}<option value={v.toLowerCase()}>
+              {v}
+            </option>{/each}
+        </select>
+      </label>
+      {#if cfg.pace !== "off"}
+        <p>Climit spreads your weekly limit over seven days. The extra allowance raises today’s target by the selected percentage points.</p>
+        <div class="setting" title="Percentage points added to today’s pacing target">
+          <Icon name="slack" />Extra allowance<span class="step">
             <button
-              aria-label={"Decrease " + title}
-              disabled={busy || n <= min}
-              on:click={() =>
-                act(key, key === "stop" ? n - 1 : cfg.stop - n + 1)}
+              aria-label="Decrease allowance"
+              disabled={busy || cfg.pace_slack <= 0}
+              on:click={() => act("pace_slack", cfg.pace_slack - 1)}
             >
               −
-            </button><output>{n}%</output><button
-              aria-label={"Increase " + title}
-              disabled={busy || n >= max}
-              on:click={() =>
-                act(key, key === "stop" ? n + 1 : cfg.stop - n - 1)}
+            </button><output>{cfg.pace_slack}%</output>
+            <button
+              aria-label="Increase allowance"
+              disabled={busy || cfg.pace_slack >= 50}
+              on:click={() => act("pace_slack", cfg.pace_slack + 1)}
             >
               +
             </button>
           </span>
         </div>
-      {/each}
-    </div>
-    <div class="group">
-      <h4>Daily budget</h4>
-      <label>
-        <Icon name="day" />When over budget<select
-          disabled={busy}
-          value={cfg.pace}
-          on:change={(e) => pacing(e.currentTarget)}
-        >
-          {#each ["Warn", "Stop", "Off"] as v}<option value={v.toLowerCase()}>
-              {v}
-            </option>{/each}
-        </select>
-      </label>
-      <div class="setting" title="Percentage points added to the daily budget">
-        <Icon name="slack" />Extra allowance<span class="step">
-          <button
-            aria-label="Decrease allowance"
-            disabled={busy || cfg.pace_slack <= 0}
-            on:click={() => act("pace_slack", cfg.pace_slack - 1)}
-          >
-            −
-          </button><output>{cfg.pace_slack}%</output>
-          <button
-            aria-label="Increase allowance"
-            disabled={busy || cfg.pace_slack >= 50}
-            on:click={() => act("pace_slack", cfg.pace_slack + 1)}
-          >
-            +
-          </button>
-        </span>
-      </div>
+      {/if}
     </div>
     <div class="group">
       <h4>Alerts & handoff</h4>

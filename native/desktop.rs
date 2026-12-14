@@ -73,6 +73,7 @@ fn tray_coordinates_use_the_clicked_screen_scale() {
 struct Cache {
     data: Mutex<V>,
     actions: Mutex<()>,
+    picking: std::sync::atomic::AtomicBool,
     mode: Mutex<String>,
     refresh: [Mutex<()>; PRODUCTS.len()],
     drawing: Mutex<()>,
@@ -146,7 +147,8 @@ fn notify(app: &AppHandle, name: &str, s: &V, old: &V) {
         Some("handoff") => "Handoff threshold",
         Some("warn") => "Approaching weekly limit",
         Some("stop") => "Weekly threshold reached",
-        Some("pace" | "pacestop") => "Daily budget",
+        Some("pace") => "Usage is ahead of your weekly pace",
+        Some("pacestop") => "Usage pacing threshold reached",
         _ => return,
     };
     let _ = app
@@ -284,6 +286,48 @@ async fn action(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn handoff_prompt(
+    app: AppHandle,
+    wsl: Option<String>,
+    action: handoff::prompt::Action,
+) -> Result<V, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Cache>();
+        let _action = state.actions.lock().unwrap();
+        if source::selected(&state) != wsl {
+            return Err("Source changed. Reopen Handoff.".into());
+        }
+        source::request(wsl.as_deref(), Request::Prompt { action }).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn choose_prompt(window: tauri::WebviewWindow) -> Option<PathBuf> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use std::sync::atomic::Ordering;
+        let state = window.state::<Cache>();
+        if source::selected(&state).is_some() || state.picking.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let path = rfd::FileDialog::new()
+            .set_parent(&window)
+            .add_filter("Markdown", &["md", "markdown"])
+            .pick_file();
+        state.picking.store(false, Ordering::Relaxed);
+        let _ = window.set_focus();
+        path
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 #[tauri::command]
@@ -453,6 +497,8 @@ fn main() {
             action,
             fit,
             records,
+            handoff_prompt,
+            choose_prompt,
             reveal,
             source::distributions,
             updates::check_update,
@@ -529,7 +575,12 @@ fn main() {
                     let _ = view.eval("window.climitDrop?.()");
                 }
             }
-            tauri::WindowEvent::Focused(false) => {
+            tauri::WindowEvent::Focused(false)
+                if !w
+                    .state::<Cache>()
+                    .picking
+                    .load(std::sync::atomic::Ordering::Relaxed) =>
+            {
                 if w.is_visible().unwrap_or(false) {
                     *w.state::<Cache>().blurred.lock().unwrap() = Some(std::time::Instant::now());
                 }

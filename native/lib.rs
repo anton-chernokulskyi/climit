@@ -130,12 +130,15 @@ impl Profile {
             .as_object_mut()
             .unwrap()
             .retain(|key, _| matches!(key.as_str(), "enabled" | "gap" | "five_hour_at"));
+        if settings["handoff"].get("gap").is_none() {
+            settings["handoff"]["gap"] = Self::defaults()["handoff"]["gap"].clone();
+        }
         Ok(settings)
     }
     fn defaults() -> V {
         json!({
             "stop":90, "warn_gap":10, "handoff":{"enabled":true,"gap":5},
-            "enabled":true, "pause_until":0, "pace":"warn", "pace_slack":5,
+            "enabled":true, "pause_until":0, "pace":"off", "pace_slack":5,
             "notify":true, "history":true,  "warnings":true
         })
     }
@@ -178,7 +181,7 @@ impl Profile {
     }
     fn validate_handoff(options: &V) -> Result<()> {
         ensure!(options.is_object(), "Expected handoff settings object");
-        for key in ["enabled", "gap", "five_hour_at"] {
+        for key in ["enabled", "gap", "daily_gap", "five_hour_at"] {
             if let Some(v) = options.get(key) {
                 Self::validate(&format!("handoff_{key}"), v)?;
             }
@@ -189,17 +192,56 @@ impl Profile {
         ensure!(
             match key {
                 "stop" => v.as_i64().is_some_and(|n| (1..=100).contains(&n)),
-                "warn_gap" | "pace_slack" => v.as_i64().is_some_and(|n| (0..=50).contains(&n)),
+                "warn_gap" => v.as_i64().is_some_and(|n| (0..=100).contains(&n)),
+                "pace_slack" => v.as_i64().is_some_and(|n| (0..=50).contains(&n)),
                 "pause_until" => v.as_i64().is_some_and(|n| n >= 0),
                 "pace" => matches!(v.as_str(), Some("warn" | "off" | "stop")),
                 "history" | "warnings" | "handoff_enabled" | "enabled" | "notify" => v.is_boolean(),
                 "handoff_five_hour_at" => v.as_i64().is_some_and(|n| (0..=100).contains(&n)),
-                "handoff_gap" => v.as_i64().is_some_and(|n| (1..=50).contains(&n)),
+                "handoff_gap" | "handoff_daily_gap" =>
+                    v.as_i64().is_some_and(|n| (1..=100).contains(&n)),
                 _ => false,
             },
             "Invalid setting: {key}"
         );
         Ok(())
+    }
+    // Store a complete slider edit atomically so hooks never see partial gaps.
+    fn set_weekly(&self, value: V) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Weekly {
+            stop: u8,
+            warn_gap: u8,
+            handoff_gap: Option<u8>,
+        }
+        let Weekly {
+            stop,
+            warn_gap,
+            handoff_gap,
+        } = serde_json::from_value(value)?;
+        ensure!(
+            stop <= 100 && (1..=stop).contains(&warn_gap),
+            "Invalid weekly limits"
+        );
+        let _guard = self.lock("settings.lock")?;
+        let mut c = self.read_config(false)?;
+        ensure!(
+            handoff_gap.is_some() == (c["handoff"]["enabled"] != false),
+            "Handoff settings changed. Try again."
+        );
+        if let Some(gap) = handoff_gap {
+            ensure!(gap > 0 && gap < warn_gap, "Invalid weekly handoff");
+            // Older profiles share one gap between weekly and daily handoffs.
+            let previous = c["handoff"]["gap"].as_u64().unwrap_or(5);
+            if previous != u64::from(gap) && c["handoff"].get("daily_gap").is_none() {
+                c["handoff"]["daily_gap"] = json!(previous);
+            }
+            c["handoff"]["gap"] = json!(gap);
+        }
+        c["stop"] = json!(stop);
+        c["warn_gap"] = json!(warn_gap);
+        write(&self.cfg, &c)
     }
     /// Reset only the controls exposed by the profile screen, in one write.
     pub fn reset_controls(&self) -> Result<()> {
@@ -216,7 +258,9 @@ impl Profile {
         ] {
             c[key] = defaults[key].clone();
         }
-        c["handoff"]["enabled"] = defaults["handoff"]["enabled"].clone();
+        for key in ["enabled", "gap"] {
+            c["handoff"][key] = defaults["handoff"][key].clone();
+        }
         write(&self.cfg, &c)
     }
     pub fn adjust_stop(&self, delta: i64) -> Result<()> {
@@ -393,7 +437,7 @@ mod tests {
             usage: dir.join("usage.json"),
             dir,
         };
-        write(&profile.cfg, &json!({"pause_until":1234,"stop":82,"history":false,"extra":42,"handoff":{"enabled":false,"gap":7,"custom":true}})).unwrap();
+        write(&profile.cfg, &json!({"pause_until":1234,"stop":82,"history":false,"extra":42,"handoff":{"enabled":false,"gap":7,"five_hour_at":73,"custom":true}})).unwrap();
         profile.reset_controls().unwrap();
         let saved = read(&profile.cfg).unwrap();
         assert_eq!(saved["stop"], 90);
@@ -402,7 +446,7 @@ mod tests {
         assert_eq!(saved["history"], false);
         assert_eq!(
             saved["handoff"],
-            json!({"enabled":true,"gap":7,"custom":true})
+            json!({"enabled":true,"gap":5,"five_hour_at":73,"custom":true})
         );
     }
     #[test]

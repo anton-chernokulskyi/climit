@@ -11,6 +11,9 @@ const MAX_REQUEST: u64 = 64 * 1024;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Probe,
+    Prompt {
+        action: handoff::prompt::Action,
+    },
     Snapshot {
         name: String,
         force: bool,
@@ -29,6 +32,7 @@ pub enum Request {
 impl Request {
     pub fn local(self, cli: &Path) -> Result<V> {
         match self {
+            Self::Prompt { action } => handoff::prompt::handle(action, cli),
             Self::Probe => Ok(json!(VERSION)),
             Self::Records { folder, id } => handoff::browse(folder.as_deref(), id.as_deref()),
             Self::Snapshot { name, force } => {
@@ -44,6 +48,7 @@ impl Request {
                 let p = Profile::new(&name)?;
                 match key.as_str() {
                     "defaults" => p.reset_controls()?,
+                    "weekly" => p.set_weekly(value)?,
                     "hook" | "status" => {
                         let on = value.as_bool().context("Expected a switch value")?;
                         ensure!(!on || cli.is_file(), "CLI missing from app folder");

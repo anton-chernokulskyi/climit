@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Seek};
 use std::process::{Command, Stdio};
 
+pub mod prompt;
+
 const TEMPLATE: &str = concat!(
     "Follow the project's existing handoff instructions and format. Otherwise write concise Markdown ",
     "covering the goal and constraints, completed work, important decisions and reasons, pending work ",
@@ -149,33 +151,7 @@ impl Store {
         Ok(event)
     }
     fn instruction(&self, event: &V) -> String {
-        let template = absolute(&self.options["handoff"]["prompt_file"])
-            .ok()
-            .filter(|p| p.is_file())
-            .and_then(|path| fs::File::open(path).ok())
-            .and_then(|f| {
-                let mut s = String::new();
-                f.take(8193).read_to_string(&mut s).ok()?;
-                (s.len() <= 8192 && !s.trim().is_empty()).then_some(s)
-            });
-        if let Some(text) = template {
-            return text
-                .replace("{id}", event["id"].as_str().unwrap())
-                .replace("{summary_path}", event["summary_path"].as_str().unwrap());
-        }
-        let cli = env::current_exe().unwrap_or_else(|_| PathBuf::from("climit"));
-        format!(
-            concat!(
-                "Climit handoff requested. ",
-                "{} Save the summary to {} or pipe Markdown to the executable {:?} with arguments ",
-                "`handoff save {}` from the same project. If sandbox permissions prevent saving, ",
-                "give the summary to the user directly."
-            ),
-            TEMPLATE,
-            event["summary_path"],
-            cli,
-            event["id"].as_str().unwrap()
-        )
+        prompt::instruction(&self.options, event)
     }
     fn action(&self, path: &V, event: &V) -> Result<()> {
         let mut cmd = Command::new(absolute(path)?);

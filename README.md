@@ -13,13 +13,13 @@ The desktop app and CLI use the same Rust library. Hook installation is optional
 | macOS | Menu bar app and bundled CLI |
 | Windows x64 | Preview. Native tray app and CLI. CI tests the installed app. Manual tray and multi-display testing is pending. |
 | Linux | x64 and ARM64 CLI packages target Ubuntu 22.04 (glibc 2.35 and OpenSSL 3). Build from source on other platforms. |
-| WSL 2 | Use the Linux CLI in the client’s distribution. Beta 2 adds [Windows tray support](#windows-tray-with-wsl-2). |
+| WSL 2 | Use the Linux CLI in the client’s distribution. See [Windows tray support](#windows-tray-with-wsl-2). |
 
 ## Install and update
 
-**[Download Climit 1.0.0 Beta 2](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.2)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
+**[Download Climit 1.0.0 Beta 3](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.3)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
 
-Install betas manually. Homebrew, the standalone installer and desktop update checks follow stable releases only. Beta 1 can show “Could not check GitHub Releases” while the stable feed is empty. Beta 2 checks the public GitHub release list when the stable manifest is unavailable during a prerelease check. Hook installation is optional. See the [beta checklist](docs/beta.md) for a short test plan.
+Install betas manually. Homebrew, the standalone installer and desktop update checks follow stable releases only. Beta 1 can show “Could not check GitHub Releases” while the stable feed is empty. Beta 2 and later check the public GitHub release list when the stable manifest is unavailable during a prerelease check. Hook installation is optional. See the [beta checklist](docs/beta.md) for a short test plan.
 
 **Desktop.** On macOS open the Universal DMG, drag Climit into Applications and start it there. On Windows use the x64 setup EXE. The Mac app is ad-hoc signed with no Apple notarization. Windows builds lack Authenticode. OS security checks may warn or block installation. If you cannot verify a download, build from reviewed source. Do not disable system security checks.
 
@@ -49,7 +49,7 @@ Use `sh install-cli.sh --upgrade` for a managed binary. After removing any hooks
 
 ```sh
 openssl dgst -sha256 -verify release/checksums.pem -signature SHA256SUMS.sig SHA256SUMS
-openssl dgst -sha256 Climit-1.0.0-beta.2-macOS-universal.dmg
+openssl dgst -sha256 Climit-1.0.0-beta.3-macOS-universal.dmg
 ```
 
 See [changes](CHANGELOG.md), [contributing](CONTRIBUTING.md) and [publishing](docs/releases.md).
@@ -70,9 +70,9 @@ On macOS and Linux, `sh install.sh` in a checkout installs the standalone CLI to
 
 ## Windows tray with WSL 2
 
-**Preview in Beta 2.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
+**Preview in Beta 3.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
 
-1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports Beta 2.
+1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports Beta 3.
 2. In the Windows tray app, open **Settings → Environment → Find WSL distributions**. Select a trusted distribution. Climit checks the Linux CLI before saving the choice.
 3. Check the distribution name in the panel header. Usage, history, guard settings, integrations and handoffs now use that Linux profile. Enable hooks separately if desired. Theme, startup and app updates stay on Windows.
 
@@ -93,7 +93,7 @@ For monitoring alone, leave hooks uninstalled. Installing a hook enables warning
 1. Install the desktop app in its final location. Hook commands contain the full path of its bundled CLI.
 2. Sign in to Claude Code, Codex or Antigravity. For Antigravity, sign in to the same account in the app and in `agy`. After the first reply, check **Overview**. Click the menu bar or tray icon to reopen the panel.
 3. In **Settings**, choose the client and open **Integrations**. Install the tool hook or terminal status line separately. Existing status lines are kept. Restart the client. In Codex, trust the new hook in `/hooks`.
-4. Set the weekly stop, warning threshold and daily budget. Defaults are 90%, 10 percentage points and a warning after a 5-point daily overrun. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
+4. Adjust the weekly thresholds. Defaults are Warning at 80%, Handoff at 85% and Stop at 90%. **Usage pacing** is optional and off by default. Pause for 15 minutes, an hour or a day. Desktop notifications and launch at login are configurable.
 
 Before moving or deleting the app, remove its integrations from Settings and disable launch at login. Local settings and history remain. Choose a single executable for each integration. A combined install checks both integrations before writing. If a custom status line is present, install only the hook.
 
@@ -131,7 +131,8 @@ Append a command to the client name. For example, `climit codex history` prints 
 | `warnings off` | Silence agent warnings. |
 | `notify off` | Silence desktop alerts. |
 | `handoff off` | Skip automatic checkpoints and handoff prompts. Manual notes still work. |
-| `pace off` | Disable daily budget warnings and stops. |
+| `pace off` / `pace warn` / `pace stop` | Turn usage pacing off (default), warn above the cumulative target or enforce it with the guard hook. |
+| `pace slack N` | Add N percentage points to the pacing target (default 5). |
 
 Warnings start only after positive usage, even if the gap exceeds the stop. Monitoring alone requires no hook. For automation, read `alert` for the threshold, `blocked` for the enforcement decision, `warning` for the hook warning level and `handoff_due` for the request threshold. A due request does not imply a saved summary. Use `handoff list` to check `ready`.
 
@@ -147,7 +148,7 @@ Claude updates the five-hour and weekly windows independently. A missing, expire
 
 Claude model limits require a fresh API sample and either a model in the hook or a matching native status-line reading. Climit skips model-specific enforcement when the model is unknown. When the hook omits the model or supplies null, Climit can use the matching session’s status line for up to 30 minutes. A blank display name falls back to the model ID. An explicit empty model in the status line clears the saved selection. An omitted status-line field leaves the selection alone. An explicit blank or malformed hook model means unknown. An aggregate reading cannot renew old model measurements. A valid weekly measurement can still stop work.
 
-Daily pace uses a cumulative fraction of the full seven-day allowance. Day one starts seven days before the reported reset. Each elapsed 24-hour boundary adds one seventh, plus the configured slack in percentage points. The weekly stop is checked independently. Forecasts assume a seven-day window.
+Usage pacing uses a cumulative fraction of the full seven-day allowance. Day one starts seven days before the reported reset. Each elapsed 24-hour boundary adds one seventh, plus the configured slack in percentage points. The weekly stop is checked independently. Forecasts assume a seven-day window.
 
 ## Work continuity
 
@@ -168,7 +169,7 @@ climit agy history
 climit agy forecast
 ```
 
-On Google AI Pro, Gemini and Claude/GPT have separate weekly and five-hour pools. Climit shows **used** percentages, calculated from Google's remaining fractions. Overview and JSON expose both groups. The top-level JSON summary uses the pool with the highest weekly usage. The tray compares both windows across both pools. History and forecasts are keyed by pool. Count-based balances remain in JSON under `groups[].buckets`. Missing reset times disable the daily budget and forecast for that window.
+On Google AI Pro, Gemini and Claude/GPT have separate weekly and five-hour pools. Climit shows **used** percentages, calculated from Google's remaining fractions. Overview and JSON expose both groups. The top-level JSON summary uses the pool with the highest weekly usage. The tray compares both windows across both pools. History and forecasts are keyed by pool. Count-based balances remain in JSON under `groups[].buckets`. Missing reset times disable usage pacing and forecasts for that window.
 
 Both pools share Antigravity settings, independent from Anthropic and OpenAI subscriptions. `climit agy install hook` adds a named entry to `~/.gemini/config/hooks.json` for both Antigravity App and CLI. `PreInvocation` checks the current model before generation. Gemini and Orchestrator use the Gemini pool, Claude and GPT use the third-party pool. Only complete model name tokens identify a pool. Conflicting model families or conflicting percentage buckets are treated as unknown. Disabled buckets and raw counts do not select a pool, even when the group name matches. An empty group list fails a forced refresh. Unknown models, failed refreshes and stale usage cannot stop a turn. Inspect the result with `/hooks` in agy. See [Google's hooks documentation](https://antigravity.google/docs/hooks/).
 

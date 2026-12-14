@@ -25,9 +25,14 @@ jobs:
           ! git rev-parse --verify "refs/tags/v$(cat VERSION)"
   test:
     needs: guard
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/test.yml
+    with:
+      release: true
   package:
-    needs: test
+    needs: guard
     strategy:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-22.04, ubuntu-22.04-arm]
@@ -36,9 +41,15 @@ jobs:
       CLIMIT_CHANNEL: direct
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
       - if: runner.os != 'Linux'
         run: npm ci
       - if: runner.os == 'macOS'
@@ -69,7 +80,7 @@ jobs:
           path: packages/*
           if-no-files-found: error
   draft:
-    needs: package
+    needs: [test, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write

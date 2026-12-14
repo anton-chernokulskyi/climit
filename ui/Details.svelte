@@ -31,17 +31,16 @@
         {product === "antigravity" ? poolName(g) : "Current usage"}
         {states[g.state] ? " · " + states[g.state] : ""}
       </h4>
-      <div class="readings"><Meters sample={g} /></div>
+      <div class="readings"><Meters sample={g} settings={s.settings} /></div>
       {#if g.error && g.error !== s.error}<p>{g.error}</p>{/if}
       {#if g.alert === "stale"}<p>
           Outdated readings cannot enforce a stop.
         </p>{/if}
-      {#if g.budget}<p>
-          Day {g.budget.day} · Budget {pct(g.budget.percent)} · {g.budget
-            .mode === "off"
-            ? "Pacing off"
-            : "Extra allowance " + g.budget.slack + " pp"}
-        </p>{/if}
+      {#if g.budget && g.budget.mode !== "off"}
+        <p data-pacing-target>
+          Day {g.budget.day} · Target {pct(g.budget.percent)} · Extra allowance {g.budget.slack} pp
+        </p>
+      {/if}
       {#each g.models || [] as m}<div class="between">
           <span class="selectable">{m.name}</span><b>
             {pct(m.used_percentage)}
@@ -54,12 +53,14 @@
   {/each}
   {#if s.settings}
     <div class="group">
-      <h4>Weekly guard</h4>
-      <div class="metrics">
-        <div>Warning<strong>{pct(s.warn_at)}</strong></div>
-        <div>Handoff<strong>{pct(s.handoff_at)}</strong></div>
-        <div>Stop<strong>{pct(s.stop)}</strong></div>
-      </div>
+      <button class="weekly-guard" on:click={() => go("profile", product)}>
+        <span class="guard-heading">Weekly guard<Icon name="right" /></span>
+        <span class="metrics">
+          <span>Warning<strong>{pct(s.warn_at)}</strong></span>
+          <span>Handoff<strong>{pct(s.handoff_at)}</strong></span>
+          <span>Stop<strong>{pct(s.stop)}</strong></span>
+        </span>
+      </button>
       {#if !s.installed?.hook}
         <p>
           {s.installed?.hook === false
@@ -87,3 +88,23 @@
     </small><Icon name="right" />
   </button>
 {/if}
+
+<style>
+  .weekly-guard {
+    display: block;
+    text-align: left;
+    width: calc(100% + 16px);
+    padding: 6px 8px;
+    margin: -6px -8px 0;
+    color: var(--sub);
+  }
+  .guard-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .metrics { margin: 10px 0 0; }
+  .metrics > span { flex: 1; }
+</style>

@@ -97,7 +97,7 @@ impl Profile {
             let reason = if decision.alert == "stop" {
                 "weekly threshold"
             } else {
-                "daily budget"
+                "usage pacing threshold"
             };
             let response = if agy {
                 let msg = format!(
@@ -143,7 +143,7 @@ impl Profile {
                     if level == "warn" {
                         "Near the weekly usage threshold."
                     } else {
-                        "Ahead of daily budget."
+                        "Usage is ahead of your weekly pace."
                     }
                     .to_owned(),
                 );

@@ -40,13 +40,34 @@ Install the native guard for your client. A provider hook observes thresholds wh
 | Weekly 85% | Ask the current agent for a handoff, once per session and quota window. |
 | Weekly 90% | Enforce the stop and attempt a technical checkpoint even if an earlier stage was skipped. |
 | Five-hour 90% | Request a handoff. This threshold alone does not stop work. |
-| Daily budget in stop mode | Request a handoff five points before the daily allowance including slack, if it is lower than the weekly stop. |
+| Usage pacing in Stop mode (off by default) | Request a handoff before the cumulative pacing target including slack, if that target is lower than the weekly stop. The default gap is five percentage points. |
 
 Weekly thresholds use the applicable model or quota pool. Hard stops have priority. The agent may finish before a hook fires, ignore an instruction or lack write access. Climit never spends the reserve to generate missing text. A technical snapshot is useful for recovery, but cannot explain intent. In the list, `ready` means the summary is a readable, regular UTF-8 file of at most 128 KiB with non-whitespace content. It says nothing about content quality.
 
 Default warning and handoff gaps are 10 and 5 percentage points below the stop. Explicit existing settings survive. Warnings and handoff requests can arrive together. A storage error leaves ordinary warnings and hard stops available. Use the desktop toggle or the native CLI suffixes `handoff off`, `handoff on` and `handoff gap N` after the product name. Turning the guard off disables enforcement. Warnings and automatic handoff have their own switches. Pause temporarily suspends automatic hook actions. Manual commands remain available.
 
 Product settings accept a nested object such as `"handoff": {"enabled": true, "gap": 5, "five_hour_at": 90}`. Set `five_hour_at` to 0 to disable the short window trigger.
+
+In desktop settings, each weekly slider moves independently and stays at least one percentage point from its neighbors. The app saves the three settings together on release. Profiles with overlapping or reversed thresholds keep their values until you confirm the proposed order. The daily handoff uses `handoff.daily_gap` when present and falls back to `handoff.gap` for older profiles. Changing the weekly gap in the desktop app preserves the previous daily gap.
+
+## Handoff prompt
+
+In builds with **Settings → Handoff**, choose the prompt shared by manual handoffs and automatic requests in the current environment. Automatic triggers and hook installation remain separate per provider.
+
+- **Default** follows the project's existing handoff instructions, with a fallback format and instructions for saving the summary.
+- **Custom** lets you edit the full instruction. The text is stored in `handoff.prompt_text` in the user configuration.
+- **File** links a trusted Markdown file using `handoff.prompt_file`. Climit reads the file again for each handoff. If both keys were set manually, the file has priority. Choose a file on macOS or Windows, or enter its absolute path. In WSL use the Linux path and a Linux CLI with prompt editor support.
+
+**Preview** substitutes a sample record ID and destination. It does not create records, call an agent or modify settings. Select **Save** to apply the selected mode. **Reset to default** clears the two prompt keys after confirmation. It leaves external files, previous summaries, hooks and other settings intact.
+
+Custom text and files replace the entire instruction. Use up to 8 KiB of UTF-8. Include the project's conventions and tell the agent where to save its work. For example:
+
+```text
+Follow the project's handoff format. Summarize decisions, verified changes,
+open questions and the next step. Omit secrets and raw conversations.
+Save Markdown to {summary_path} for record {id}. If saving is unavailable,
+return the summary in chat.
+```
 
 ## Optional user extensions
 

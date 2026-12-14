@@ -1,6 +1,6 @@
 [package]
 name = "climit-desktop"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 edition = "2021"
 license = "MIT"
 default-run = "climit-desktop"
@@ -19,7 +19,7 @@ path = "native/desktop.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:tauri-plugin-updater", "dep:objc2", "dep:objc2-app-kit", "dep:winreg", "dep:tauri", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
+desktop = ["dep:rfd", "dep:tauri-plugin-updater", "dep:objc2", "dep:objc2-app-kit", "dep:winreg", "dep:tauri", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
 
 [dependencies]
 anyhow = "1"
@@ -51,3 +51,6 @@ objc2-app-kit = { version = "0.3", optional = true, default-features = false, fe
 
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.56", optional = true }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = { version = "0.18", optional = true, default-features = false }

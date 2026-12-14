@@ -1,7 +1,47 @@
 name: test
-on: [push, pull_request, workflow_dispatch, workflow_call]
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**/*.md', 'docs/**']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+# A called workflow inherits its caller's event. Keep manual and release
+# runs independent of newer pushes and PR updates.
+concurrency:
+  group: climit-test-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
 jobs:
+  existing:
+    if: inputs.release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node release/check-ci.mjs
+
   native:
+    if: >-
+      ${{ !cancelled() && (!inputs.release ||
+          (needs.existing.result == 'success' && needs.existing.outputs.reuse != 'true')) }}
+    needs: existing
     strategy:
       fail-fast: false
       matrix:
@@ -11,28 +51,73 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: cargo fmt --check
+      - if: runner.os == 'Linux'
+        run: |
+          shellcheck install.sh install-cli.sh tests/run.sh
+          npm run version:check
+          node --test tests/check-ci.mjs
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: npm run build
+      - if: runner.os != 'Linux'
+        run: cargo test --locked --features desktop --lib --bin climit-desktop
+      - if: runner.os != 'Linux'
+        run: cargo clippy --locked --features desktop --all-targets -- -D warnings
+      - name: Smoke test the development binaries
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          CLIMIT_EXPECT_CHANNEL: source
+        run: |
+          cargo build --locked --features desktop --bins
+          binary=target/debug/climit-desktop
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          node tests/smoke.mjs "$binary"
+
+  # Source-channel install and archive checks run alongside direct packages.
+  bundle:
+    if: inputs.release || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Record source revision
         shell: bash
         run: |
           git rev-parse HEAD > REVISION.txt
           git rev-parse "HEAD^{tree}" >> REVISION.txt
           git ls-files >> REVISION.txt
-      - run: cargo fmt --check
-      - if: runner.os == 'Linux'
-        run: |
-          shellcheck install.sh install-cli.sh tests/run.sh
-          npm run version:check
-          sh tests/run.sh
-          TEST_SHELL=dash dash tests/run.sh
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - if: runner.os == 'Linux'
-        run: node tests/release.mjs
+        run: |
+          sh tests/run.sh
+          TEST_SHELL=dash dash tests/run.sh
+          node tests/release.mjs
       - if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -60,10 +145,6 @@ jobs:
             codesign --verify --deep --strict "$copy"
             node tests/smoke.mjs "$copy/Contents/MacOS/climit-desktop"
           done
-      - if: runner.os != 'Linux'
-        run: cargo test --locked --features desktop --lib --bin climit-desktop
-      - if: runner.os != 'Linux'
-        run: cargo clippy --locked --features desktop --all-targets -- -D warnings
       - name: Hash release artifacts
         shell: bash
         run: |

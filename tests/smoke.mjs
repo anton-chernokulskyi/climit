@@ -36,7 +36,16 @@ try {
   const agy=join(env.CLIMIT_GEMINI_HOME,"climit");
   mkdirSync(agy,{recursive:true});
   writeFileSync(join(agy,"refresh.json"),JSON.stringify({checked:t}));
-  writeFileSync(join(agy,"usage.json"),JSON.stringify({groups:["gemini","3p"].map(id=>({id,name:id,at:t,seven_day:{used_percentage:12,resets_at:t+200000}}))}));
+  writeFileSync(
+    join(agy, "usage.json"),
+    JSON.stringify({
+      groups: ["gemini", "3p"].map((id) => ({
+        id, name: id, at: t,
+        seven_day: { used_percentage: id === "gemini" ? 0 : 12, resets_at: t + 200000 },
+        five_hour: { used_percentage: id === "gemini" ? 0 : 3, resets_at: t + 3600 },
+      })),
+    }),
+  );
   const cli = resolve(dirname(process.argv[2]), process.platform === "win32" ? "climit.exe" : "climit");
   const run = (...args) => execFileSync(cli, args, { env, encoding: "utf8", timeout: 10000 });
   assert.equal(run("version").trim(), "climit " + readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim());
@@ -70,6 +79,7 @@ try {
   const folder = join(root, "empty parent", "example project");
   mkdirSync(folder,{recursive:true});
   env.CLIMIT_SMOKE_FOLDER = folder;
+  writeFileSync(join(folder, "prompt.md"), "From file {id}");
   const fixture = (args, input) => execFileSync(cli, args, {cwd:folder,env,input,encoding:"utf8",timeout:10000});
   fixture(["codex","handoff"]);
   const [{id}] = JSON.parse(fixture(["handoff","list"]));
@@ -93,11 +103,12 @@ try {
   writeFileSync(usage,low);
   run("codex","uninstall","hook");
   assert.deepEqual(JSON.parse(readFileSync(hooks)),foreign);
-  for (const [damaged, unavailable] of [[null, false], [null, true], [null, false], ["{", false], ['{"hooks":42}', false]]) {
+  for (const [damaged, unavailable, guarded] of [[null, false], [null, true], [null, false, true], ["{", false], ['{"hooks":42}', false]]) {
     writeFileSync(join(cache, "refresh.json"), JSON.stringify(unavailable ? {retry:t+600} : {checked:t}));
     writeFileSync(join(agy, "refresh.json"), JSON.stringify({
       checked: t, error: unavailable ? "Fixture unavailable" : undefined,
     }));
+    if (guarded) run("codex", "install", "hook");
     if (damaged) writeFileSync(join(env.CODEX_HOME, "config.toml"), 'broken = "FIXTURE_PRIVATE" extra');
     if (damaged) writeFileSync(hooks, damaged);
     const args = ["--smoke-test"];
@@ -111,6 +122,8 @@ try {
     });
     if (output.error) throw output.error;
     assert.equal(output.status, 32, output.stderr);
+    assert.equal(readFileSync(join(folder, "prompt.md"), "utf8"), "From file {id}");
+    if (guarded) run("codex", "uninstall", "hook");
     if (damaged) assert.equal(readFileSync(hooks, "utf8"), damaged);
     console.log("Climit webview OK", { damaged, unavailable });
   }

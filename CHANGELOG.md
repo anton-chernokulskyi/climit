@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+## 1.0.0-beta.3
+
+Install Beta 3 manually. On macOS, quit Climit and replace the app in Applications with the copy from the universal DMG. On Windows, run the x64 setup EXE. For WSL 2, also update the Linux CLI in your selected distribution. Live WSL testing is pending. Existing settings and history stay in place.
+
+### Added
+
+- Settings → Handoff lets you view the default prompt, write your own or link a Markdown file. Preview the rendered instruction and restore the default without changing saved handoffs.
+- Usage bars mark configured warning, handoff and stop thresholds. Hover over a bar to see the percentages.
+
+### Changed
+
+- Daily budget is now Usage pacing. It defaults to Off and keeps saved modes. Pacing targets and extra allowance controls appear only when enabled.
+- Open a provider’s settings from Weekly guard. Adjust Warning, Handoff and Stop independently on one weekly scale. Each slider stops one percentage point before its neighbor. Drag to preview thresholds and release to save.
+- The panel distinguishes monitoring from installed, enabled guards and shows partial coverage. Choose a provider before enabling its hook. Only configured guards appear in the pause menu.
+
+### Fixed
+
+- The overview and provider details now hide the reset time and tooltip for unused five-hour limits. Weekly reset times remain visible.
+
+[Installation and verification](https://github.com/anton-chernokulskyi/climit/blob/v1.0.0-beta.3/README.md#install-and-update) · [WSL setup](https://github.com/anton-chernokulskyi/climit/blob/v1.0.0-beta.3/README.md#windows-tray-with-wsl-2) · [Beta checklist](https://github.com/anton-chernokulskyi/climit/blob/v1.0.0-beta.3/docs/beta.md)
+
+The macOS build has an ad-hoc signature and no Apple notarization. Windows builds lack an Authenticode certificate. The operating system may warn or block installation.
+
 ## 1.0.0-beta.2
 
 Install Beta 2 manually from the assets below. On macOS, quit Climit and replace the app in Applications with the copy from the universal DMG. On Windows, run the x64 setup EXE. Existing settings and history stay in place.

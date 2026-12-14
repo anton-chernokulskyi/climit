@@ -10,13 +10,14 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 npm ci
 npm run version:check
+node --test tests/check-ci.mjs
 npm run build
 ```
 
 On macOS or Windows also run the desktop checks.
 
 ```sh
-cargo test --locked --features desktop --bin climit-desktop
+cargo test --locked --features desktop --lib --bin climit-desktop
 cargo clippy --locked --features desktop --all-targets -- -D warnings
 ```
 

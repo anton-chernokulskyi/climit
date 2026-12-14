@@ -7,7 +7,7 @@ Read       status, json, refresh, forecast, history, doctor, version
 Guard      on, off                  toggle blocking only
 Pause      pause 30m, resume        suspend automatic hook actions
 Threshold  N, +N, -N, warn N        weekly stop and warning gap
-Budget     pace warn|stop|off, pace slack N
+Pacing     pace off|warn|stop, pace slack N  usage pacing (default off)
 Alerts     notify on|off            desktop notifications
            warnings on|off          warnings in hooks
 Storage    history on|off           local hourly samples

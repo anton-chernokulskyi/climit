@@ -95,6 +95,35 @@ fn age() {
     assert!(e.cmd("codex hook").is_empty())
 }
 #[test]
+fn usage_pacing_is_opt_in_and_reset_preserves_weekly_enforcement() {
+    let e = Env::new();
+    e.event("a", 0, 52);
+    let initial = e.get();
+    assert_eq!(initial["settings"]["pace"], "off");
+    assert_eq!(initial["budget"]["mode"], "off");
+    assert_eq!(initial["state"], "ok");
+    assert!(e.hook("default").is_empty());
+
+    e.cmd("codex pace warn");
+    e.cmd("codex pace slack 6");
+    assert_eq!(e.get()["state"], "pace");
+    assert!(e.hook("warn").contains("ahead of your weekly pace"));
+    e.cmd("codex pace stop");
+    assert!(e.hook("stop").contains("deny"));
+
+    let response: V = serde_json::from_str(&e.run(
+        "desktop-bridge",
+        json!({"op":"change","name":"codex","key":"defaults","value":true}),
+    ))
+    .unwrap();
+    assert!(response.get("error").is_none());
+    assert_eq!(e.get()["settings"]["pace"], "off");
+    assert!(e.hook("reset").is_empty());
+    e.cmd("codex 50");
+    assert!(e.hook("weekly").contains("deny"));
+}
+
+#[test]
 fn guards() {
     let e = Env::new();
     e.event("a", 0, 52);
@@ -359,6 +388,7 @@ fn independent_from_guard() {
     let p = Env::new();
     p.sample(86, 0, now() + 86400);
     p.cmd("codex handoff off");
+    assert_eq!(p.get()["five_hour_handoff_at"], V::Null);
     assert!(p.hook("a").contains("Near the weekly"));
     assert!(p.records().is_empty());
     p.cmd("codex off");
@@ -368,8 +398,21 @@ fn independent_from_guard() {
     p.cmd("codex handoff on");
     p.cmd("codex handoff gap 2");
     assert_eq!(p.get()["handoff_at"], 88);
+    assert_eq!(p.get()["five_hour_handoff_at"], 90);
     p.cmd("codex pause 1h");
     assert!(p.hook("paused").is_empty());
+}
+#[test]
+fn short_marker_tracks_the_configured_handoff() {
+    let p = Env::new();
+    p.sample(10, 73, now() + 86400);
+    let config = p.0.path().join("codex with spaces/climit/config.json");
+    climit::write(&config, &json!({"handoff":{"five_hour_at":72}})).unwrap();
+    assert_eq!(p.get()["five_hour_handoff_at"], 72);
+    assert!(p.hook("short").contains("handoff requested"));
+    climit::write(&config, &json!({"handoff":{"five_hour_at":0}})).unwrap();
+    assert_eq!(p.get()["five_hour_handoff_at"], V::Null);
+    assert!(p.hook("disabled").is_empty());
 }
 #[test]
 fn daily_short_and_stale() {
@@ -1971,6 +2014,48 @@ fn desktop_bridge_isolates_profiles_and_integrations() {
 }
 
 #[test]
+fn desktop_weekly_thresholds_are_atomic_and_ordered() {
+    let e = Env::new();
+    let save = |stop: i32, warn: i32, handoff: Option<i32>| -> V {
+        serde_json::from_str(&e.run(
+            "desktop-bridge",
+            json!({
+                "op":"change", "name":"codex", "key":"weekly",
+                "value":{"stop":stop,"warn_gap":warn,"handoff_gap":handoff}
+            }),
+        ))
+        .unwrap()
+    };
+    assert!(save(95, 15, Some(10)).get("error").is_none());
+    let saved = e.get()["settings"].clone();
+    assert_eq!(saved["stop"], 95);
+    assert_eq!(saved["warn_gap"], 15);
+    assert_eq!(saved["handoff"]["gap"], 10);
+    for args in [
+        (90, 10, Some(10)),
+        (90, 10, Some(11)),
+        (90, 10, Some(0)),
+        (90, 91, Some(5)),
+        (101, 10, Some(5)),
+        (90, 10, None),
+    ] {
+        assert!(save(args.0, args.1, args.2)["error"].is_string());
+        assert_eq!(e.get()["settings"], saved);
+    }
+    // Day one ceiling is ~19.3%. The weekly gap changed from 5 to 10,
+    // but daily handoff should still start at ~14.3%.
+    e.cmd("codex pace stop");
+    let reset = now() + 6 * 86400 + 400;
+    e.sample(12, 0, reset);
+    assert!(!e.hook("early").contains("handoff requested"));
+    e.sample(15, 0, reset);
+    assert!(e.hook("due").contains("handoff requested"));
+    e.cmd("codex handoff off");
+    assert!(save(1, 1, None).get("error").is_none());
+    assert_eq!(e.get()["settings"]["handoff"]["gap"], 10);
+}
+
+#[test]
 fn desktop_bridge_rejects_invalid_requests() {
     let e = Env::new();
     for body in [
@@ -1988,5 +2073,101 @@ fn desktop_bridge_rejects_invalid_requests() {
         let res: V = serde_json::from_str(&e.run("desktop-bridge", body)).unwrap();
         assert!(res["error"].is_string());
         assert!(res.get("data").is_none());
+    }
+}
+
+impl Env {
+    fn prompt(&self, action: V) -> V {
+        let reply = self.run("desktop-bridge", json!({"op":"prompt","action":action}));
+        serde_json::from_str(&reply).unwrap()
+    }
+}
+
+#[test]
+fn prompt_preview_is_read_only_and_save_applies_to_hooks_and_cli() {
+    let e = Env::new();
+    let base = e.0.path().join("store");
+    let loaded = e.prompt(json!({"kind":"load"}))["data"].clone();
+    assert_eq!(loaded["prompt"]["mode"], "default");
+    assert!(loaded["builtin"]
+        .as_str()
+        .unwrap()
+        .contains("{summary_path}"));
+    let custom = json!({"mode":"custom","text":"Сводка {id} → {summary_path}"});
+    let preview = e.prompt(json!({"kind":"preview","prompt":custom}));
+    let rendered = preview["data"].as_str().unwrap();
+    assert!(rendered.starts_with("Сводка example-record → ") && rendered.ends_with("summary.md"));
+    assert!(!base.exists());
+    let saved = e.prompt(json!({"kind":"save","prompt":custom,"revision":loaded["revision"]}));
+    assert!(saved["data"]["revision"].is_string());
+    assert_eq!(e.prompt(json!({"kind":"load"}))["data"]["prompt"], custom);
+    let output = e.cmd("handoff");
+    let row = &e.records()[0];
+    assert!(output.contains(row["id"].as_str().unwrap()) && output.contains("Сводка"));
+    e.sample(86, 0, now() + 86400);
+    assert!(e.hook("prompt-test").contains("Сводка"));
+    assert!(Env::new()
+        .cmd("handoff")
+        .contains("Climit handoff requested"));
+}
+
+#[test]
+fn external_prompt_reloads_and_reset_preserves_foreign_data() {
+    let e = Env::new();
+    let root = e.0.path();
+    let config = root.join("store/config.json");
+    let foreign = json!({"handoff":{"include_paths":false,"extra":"kept"},"events":{"custom":"UNRELATED_EVENT_VALUE"}});
+    climit::write(&config, &foreign).unwrap();
+    let file = root.join("my template.md");
+    fs::write(&file, "First {id}").unwrap();
+    let loaded = e.prompt(json!({"kind":"load"}));
+    assert!(!loaded.to_string().contains("UNRELATED_EVENT_VALUE"));
+    let prompt = json!({"mode":"external","path":file});
+    let save =
+        e.prompt(json!({"kind":"save","prompt":prompt,"revision":loaded["data"]["revision"]}));
+    assert_eq!(
+        e.prompt(json!({"kind":"preview","prompt":prompt}))["data"],
+        "First example-record"
+    );
+    fs::write(&file, "Second {id}").unwrap();
+    assert!(e.cmd("handoff").starts_with("Second "));
+    fs::write(&file, " ").unwrap();
+    assert!(e.cmd("handoff").starts_with("Climit handoff requested"));
+    assert!(e.prompt(json!({"kind":"load"}))["data"]["warning"].is_string());
+    let reset = e.prompt(
+        json!({"kind":"save","prompt":{"mode":"default"},"revision":save["data"]["revision"]}),
+    );
+    assert!(reset["data"]["revision"].is_string());
+    assert_eq!(fs::read_to_string(file).unwrap(), " ");
+    assert_eq!(climit::read(&config).unwrap(), foreign);
+}
+
+#[test]
+fn invalid_or_stale_prompt_edits_keep_settings_intact() {
+    let e = Env::new();
+    let config = e.0.path().join("store/config.json");
+    let revision = e.prompt(json!({"kind":"load"}))["data"]["revision"].clone();
+    for prompt in [
+        json!({"mode":"custom","text":"   "}),
+        json!({"mode":"custom","text":"ы".repeat(4097)}),
+        json!({"mode":"external","path":"relative.md"}),
+        json!({"mode":"external","path":e.0.path().join("missing.md")}),
+    ] {
+        assert!(
+            e.prompt(json!({"kind":"save","prompt":prompt,"revision":revision}))["error"]
+                .is_string()
+        );
+        assert!(!config.exists());
+    }
+    climit::write(&config, &json!({"keep":1})).unwrap();
+    let stale = e.prompt(
+        json!({"kind":"save","prompt":{"mode":"custom","text":"edit"},"revision":revision}),
+    );
+    assert!(stale["error"].as_str().unwrap().contains("changed"));
+    assert_eq!(climit::read(&config).unwrap(), json!({"keep":1}));
+    for raw in ["{", r#"{"handoff":123}"#, r#"{"a":1,"a":2}"#] {
+        fs::write(&config, raw).unwrap();
+        assert!(e.prompt(json!({"kind":"load"}))["error"].is_string());
+        assert_eq!(fs::read_to_string(&config).unwrap(), raw);
     }
 }

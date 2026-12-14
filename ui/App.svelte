@@ -6,7 +6,6 @@
     clients,
     logos,
     when,
-    pct,
     states,
     priority,
     status,
@@ -18,6 +17,7 @@
   import Details from "./Details.svelte";
   import History from "./History.svelte";
   import Handoffs from "./Handoffs.svelte";
+  import Prompt from "./Prompt.svelte";
   import Settings from "./Settings.svelte";
   import logo from "./logo.svg";
   import "./system.css";
@@ -78,6 +78,7 @@
   let mode = localStorage.mode || "max",
     theme = localStorage.theme || "system",
     welcomed = !!localStorage.welcomed;
+  let editor, promptDirty = false, promptBusy = false, resettable = false;
   let pauseFor = "claude",
     recordCount = 0,
     recordDetail = false,
@@ -89,6 +90,7 @@
     initial = true;
   const titles = {
     settings: "Settings",
+    prompt: "Handoff",
     history: "History",
     handoffs: "Handoffs",
   };
@@ -102,15 +104,19 @@
   $: visible = clients.filter((c) => data[c]?.detected || data[c]?.error);
   $: welcome = ready && page === "home" && !visible.length;
   $: current = data[product];
-  $: pauses = visible.filter((c) => data[c]?.settings);
-  $: thresholds = [
-    ...new Set(
-      visible.map((c) => (data[c]?.settings?.enabled ? data[c]?.stop : null)),
-    ),
-  ];
-  $: alert = priority.find((k) => visible.some((id) => status(data[id]) === k));
+  const guarded = (s) => s?.installed?.hook === true && s.settings?.enabled;
+  $: pauses = visible.filter((id) => guarded(data[id]));
+  $: pausedId = pauses.find((id) => data[id].paused_until);
+  $: alert = priority.find((k) =>
+    k !== "paused" && k !== "off" && visible.some((id) => status(data[id]) === k),
+  );
   $: problemId = visible.find((id) => problem(data[id]));
   $: alertId = visible.find((id) => status(data[id]) === alert && alert);
+  async function setupGuard(id) {
+    await go("profile", id);
+    if (page === "profile" && product === id && data[id]?.settings?.enabled && data[id].installed?.hook === false)
+      await openDialog("integration");
+  }
   $: document.documentElement.dataset.theme = theme;
   function note(text) {
     feedback = text;
@@ -140,7 +146,7 @@
         Date.now() - Number(localStorage.lastCheck || 0) > 86400000
       )
         checkUpdates(true);
-      if (next.dropped) {
+      if (next.dropped && page !== "prompt") {
         dropped = next.dropped;
         if (page !== "handoffs") go("handoffs");
       }
@@ -160,7 +166,7 @@
         });
     }
   }
-  // Keep the steppers responsive even when a WSL round trip is slow.
+  // Keep limit controls responsive even when a WSL round trip is slow.
   // Only the final pending value for each control needs another write.
   let drafts = {}, saving;
   const edits = new Map();
@@ -188,8 +194,13 @@
     if (busy) return;
     const action = { name, key, value, wsl: data.wsl ?? null };
     error = "";
-    if (["stop", "warn_gap", "pace_slack"].includes(key)) {
-      drafts[name] = { ...drafts[name], [key]: value };
+    if (key === "weekly" || key === "pace_slack") {
+      const edit = key === "weekly"
+        ? { stop: value.stop, warn_gap: value.warn_gap }
+        : { [key]: value };
+      if (key === "weekly" && value.handoff_gap != null)
+        edit.handoff = { ...data[name].settings.handoff, gap: value.handoff_gap };
+      drafts[name] = { ...drafts[name], ...edit };
       edits.set(name + "/" + key, action);
       saving ??= flushSteps();
       return saving;
@@ -248,6 +259,8 @@
   }
   function back() {
     if (dialog) return closeDialog();
+    if (page === "prompt" && promptBusy) return;
+    if (page === "prompt" && promptDirty) return openDialog("discard");
     if (page === "handoffs" && handoffs) return handoffs.back();
     pop();
   }
@@ -279,6 +292,7 @@
     tick().then(() => focusBack?.focus());
   }
   async function open(pageId) {
+    if (page === "prompt" && (promptDirty || promptBusy)) return;
     stack = [];
     dialog = "";
     page = "home";
@@ -459,6 +473,9 @@
               bind:dropped
               dismiss={pop}
             />
+          {:else if page === "prompt"}
+            <Prompt bind:this={editor} wsl={data.wsl ?? null} {note}
+              bind:dirty={promptDirty} bind:working={promptBusy} bind:resettable />
           {:else if page === "details"}<Details
               s={current}
               {product}
@@ -498,6 +515,13 @@
       <span>Climit {data.version}</span><button on:click={() => act("quit")}>
         Quit Climit
       </button>
+    {:else if page === "prompt"}
+      <button disabled={promptBusy || !resettable} on:click={() => openDialog("resetPrompt")}>
+        Reset to default
+      </button>
+      <button disabled={promptBusy || !promptDirty} data-save-prompt on:click={() => editor.save()}>
+        Save
+      </button>
     {:else if page === "profile"}
       <button
         disabled={!current?.settings}
@@ -526,21 +550,17 @@
       </span><button on:click={() => open("home")}> Done </button>
     {:else if page === "details"}
       <button on:click={() => go("handoffs")}>Handoffs</button>
-      {#if current?.paused_until}<button on:click={() => act("pause_until", 0)}>
+      {#if current?.settings && current.installed?.hook != null && !guarded(current)}
+        <button on:click={() => setupGuard(product)}>Enable guard</button>
+      {:else if guarded(current) && current.paused_until}<button on:click={() => act("pause_until", 0)}>
           Resume
         </button>
-      {:else if current?.settings}<button on:click={() => openDialog("pause")}>
+      {:else if guarded(current)}<button on:click={() => openDialog("pause")}>
           Pause guard
         </button>{/if}
     {:else if busy || !ready}<span>Checking usage…</span>
-    {:else if alert === "paused"}
-      <span>Paused until {when(data[alertId]?.paused_until)}</span><button
-        on:click={() => act("pause_until", 0, alertId)}
-      >
-        Resume
-      </button>
-    {:else if alert && alert !== "off"}
-      <span class={alert}>{states[alert]}</span>
+    {:else if alert}
+      <span class={alert}>{alert === "stop" ? "Weekly limit reached" : states[alert]}</span>
       {#if alert === "stale" && !data[alertId]?.retry_at}<button
           on:click={() => act("retry", true, alertId)}
         >
@@ -559,16 +579,23 @@
       >
         Details
       </button>
-    {:else}<span>
-        {thresholds.length === 1 && thresholds[0]
-          ? "Weekly stop · " + pct(thresholds[0])
-          : alert === "off"
-            ? "Guard off"
-            : "Limits by provider"}
+    {:else if pausedId}
+      <span title={names[pausedId]}>
+        {pauses.length > 1 ? names[pausedId] + " paused until" : "Paused until"}
+        {when(data[pausedId].paused_until)}
       </span>
-      <button disabled={!pauses.length} on:click={() => openDialog("pause")}>
+      <button title={"Resume " + names[pausedId]} on:click={() => act("pause_until", 0, pausedId)}>Resume</button>
+    {:else if pauses.length}
+      <span title={pauses.map((id) => names[id]).join(", ")}>
+        Guard active{pauses.length < visible.length ? " · " + pauses.length + "/" + visible.length : ""}
+      </span>
+      <button on:click={() => openDialog("pause")}>
         <Icon name="pause" size={14} />Pause guard
-      </button>{/if}
+      </button>
+    {:else}
+      <span>Monitoring only</span>
+      <button on:click={() => openDialog("enable")}>Enable guard</button>
+    {/if}
   </footer>
   {#if dialog}
     <button
@@ -592,6 +619,21 @@
         <button class="primary" disabled={installing} on:click={installUpdate}>
           {installing ? "Installing…" : "Update and restart"}
         </button>
+      {:else if dialog === "discard"}
+        <h3>Discard unsaved changes?</h3>
+        <button class="primary" on:click={pop}>Discard changes</button>
+      {:else if dialog === "resetPrompt"}
+        <h3>Restore the default prompt?</h3>
+        <p>This clears your custom prompt and unsaved edits. External files and existing handoffs stay intact.</p>
+        <button class="primary" on:click={() => { closeDialog(); editor.save(true); }}>Reset to default</button>
+      {:else if dialog === "enable"}
+        <h3>Enable guard</h3>
+        <p>Choose a provider to review its guard and hook settings.</p>
+        {#each visible as id}
+          <button class="link" on:click={() => setupGuard(id)}>
+            <img class={id} src={logos[id]} alt="" />{names[id]}<Icon name="right" />
+          </button>
+        {/each}
       {:else if dialog === "pause"}
         <h3>Pause guard</h3>
         {#if pauses.length}
@@ -604,7 +646,7 @@
           {#each [[900, "15 minutes"], [3600, "1 hour"], [86400, "24 hours"]] as [duration, text]}
             <button
               class="link"
-              disabled={busy}
+              disabled={busy || !pauses.includes(pauseFor)}
               on:click={() =>
                 act(
                   "pause_until",
@@ -623,7 +665,7 @@
             >
               Resume
             </button>{/if}
-        {:else}<p>No configured clients available.</p>{/if}
+        {:else}<p>No active guards to pause.</p>{/if}
       {:else if dialog === "integration"}
         <Settings
           s={current}
@@ -641,7 +683,7 @@
       {:else}
         <h3>Reset {names[product]}?</h3>
         <p>
-          Restore the weekly guard, budget, notifications and handoff switch.
+          Restore the weekly guard, notifications and handoff switch. Turn off usage pacing.
           Keep hooks, pauses and saved records.
         </p>
         <button

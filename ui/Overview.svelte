@@ -33,7 +33,7 @@
           {poolName(g)}
         </span>{/if}
       {#if g?.week || g?.five_hour}
-        <Meters sample={g} grouped={id === "antigravity"} />
+        <Meters sample={g} settings={s.settings} grouped={id === "antigravity"} />
         {#if groups.length > 1 && g.state !== state && states[g.state]}<span
             class="note"
           >

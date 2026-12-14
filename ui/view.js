@@ -29,10 +29,10 @@ export function pools(s) {
 }
 export const states = {
   stop: "Weekly stop",
-  pacestop: "Daily stop",
+  pacestop: "Pacing stop",
   handoff: "Handoff due",
   warn: "Near limit",
-  pace: "Daily budget",
+  pace: "Ahead of pace",
   paused: "Paused",
   off: "Guard off",
   stale: "Outdated",

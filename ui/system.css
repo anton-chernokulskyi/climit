@@ -252,8 +252,26 @@ h3 {
   flex: 1;
   height: 5px;
   background: var(--track);
-  overflow: hidden;
+  position: relative;
   border-radius: 5px;
+}
+.rail .tick {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  height: 5px;
+  width: 1px;
+  border-radius: 1px;
+  background: var(--sub);
+  box-shadow: 0 0 0 0.5px var(--top);
+  pointer-events: none;
+}
+.tick[data-mark="Handoff"] {
+  height: 7px;
+}
+.tick[data-mark="Stop"] {
+  height: 10px;
+  background: var(--ink);
 }
 .rail i {
   display: block;

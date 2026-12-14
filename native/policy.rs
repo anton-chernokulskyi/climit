@@ -107,7 +107,7 @@ struct Policy {
     warn: i64,
     handoff_at: Option<i64>,
     short_at: i64,
-    gap: i64,
+    daily_gap: i64,
     slack: i64,
     pace_stop: bool,
     pace_enabled: bool,
@@ -124,10 +124,10 @@ impl Policy {
             warn: (stop - c["warn_gap"].as_i64().unwrap_or(10)).max(0),
             handoff_at: (c["handoff"]["enabled"] != false).then_some((stop - gap).max(0)),
             short_at: c["handoff"]["five_hour_at"].as_i64().unwrap_or(90),
-            gap,
+            daily_gap: c["handoff"]["daily_gap"].as_i64().unwrap_or(gap),
             slack: c["pace_slack"].as_i64().unwrap_or(5),
             pace_stop: c["pace"] == "stop",
-            pace_enabled: c["pace"] != "off",
+            pace_enabled: matches!(c["pace"].as_str(), Some("warn" | "stop")),
             guard: c["enabled"] != false,
             warnings: c["warnings"] != false,
             paused_until: c["pause_until"].as_i64().filter(|p| *p > t),
@@ -192,7 +192,7 @@ impl Policy {
             over = p > ceiling && self.pace_enabled;
             daily_due = self.pace_stop
                 && p > 0.
-                && p >= ceiling - self.gap as f64
+                && p >= ceiling - self.daily_gap as f64
                 && ceiling < self.stop as f64;
             budget = json!({"day":day,"percent":limit,"next_day":start+day*86400,"mode":if self.pace_stop{"stop"}else if self.pace_enabled{"warn"}else{"off"},"slack":self.slack});
             if let Some(elapsed) = u.week_at.map(|n| n - start).filter(|n| *n >= 3600) {
@@ -310,7 +310,9 @@ pub(super) fn evaluate(name: &str, c: &V, raw: &V, t: i64, model: &str) -> (V, D
     let models:Vec<_>=sample.models.iter().map(|(name,w)|json!({"name":name,"used_percentage":w.used_percentage,"resets_at":w.resets_at})).collect();
     let mut result = json!({
         "product":name,"version":VERSION,"state":state,"handoff_due":!decision.handoffs.is_empty(),
-        "handoff_at":policy.handoff_at,"week":sample.week,"five_hour":sample.short,"effective":effective,
+        "handoff_at":policy.handoff_at,
+        "five_hour_handoff_at":policy.handoff_at.and_then(|_| (policy.short_at > 0).then_some(policy.short_at)),
+        "week":sample.week,"five_hour":sample.short,"effective":effective,
         "models":models,"stop":policy.stop,"warn_at":policy.warn,"paused_until":policy.paused_until,
         "notify":c["notify"],"budget":budget,"updated_at":sample.observed_at,"source":raw["source"].as_str(),"forecast":forecast
     });

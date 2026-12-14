@@ -55,5 +55,7 @@ Before adding a feature, ask whether someone can ignore it and keep using the re
 - Run cargo fmt --check and cargo test --locked. For desktop changes run
   npm run build and cargo clippy --locked --features desktop --all-targets -- -D warnings.
   For shell changes run sh tests/run.sh, TEST_SHELL=dash dash tests/run.sh and ShellCheck.
+- Record completed user-facing changes under `## Unreleased` in CHANGELOG.md.
+  Keep plans out of release notes. Leave the version unchanged until release preparation.
 - Report what was tested and where. Distinguish cross-compilation checks from
   actual runtime tests. Keep release versions consistent across artifacts.
