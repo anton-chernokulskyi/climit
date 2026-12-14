@@ -14,7 +14,7 @@ Track **Claude Code, Codex and Google Antigravity** usage from the macOS menu ba
   &ensp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/guard-dark.png">
-    <img src="docs/screenshots/guard-light.png" width="320" alt="Claude Code weekly sliders set to warn at 75%, request a handoff at 86% and stop at 94%">
+    <img src="docs/screenshots/guard-light.png" width="320" alt="Claude Code weekly sliders set to warn at 50%, request a handoff at 80% and stop at 90%">
   </picture>
 </p>
 
