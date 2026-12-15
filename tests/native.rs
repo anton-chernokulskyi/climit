@@ -287,6 +287,8 @@ fn agy_expired_and_unavailable() {
     let s: V = serde_json::from_str(&e.cmd("agy json")).unwrap();
     assert_eq!(s["state"], "stale");
     assert!(s["error"].is_string());
+    assert_eq!(s["diagnostics"]["last_24h"]["errors"], 1);
+    assert_eq!(s["diagnostics"]["last_24h"]["checks"], 1);
 }
 #[test]
 fn agy_integration_ownership() {
@@ -1974,6 +1976,32 @@ fn claude_cooldown_keeps_observation_and_blocks_forced_refresh() {
 }
 
 #[test]
+fn handoff_folder_uses_only_the_configured_store() {
+    let e = Env::new();
+    let root = e.0.path().join("store");
+    let request = || -> V {
+        serde_json::from_str(&e.run("desktop-bridge", json!({"op":"handoff_root"}))).unwrap()
+    };
+    assert_eq!(request()["data"], json!(root.join("handoffs")));
+    assert!(root.join("handoffs").is_dir());
+    let custom = e.0.path().join("My notes");
+    let config = root.join("config.json");
+    fs::write(
+        &config,
+        json!({"handoff":{"output_dir":custom}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(request()["data"], json!(custom));
+    assert!(custom.is_dir());
+    assert!(!e
+        .output("desktop-bridge", json!({"op":"handoff_root","folder":root}))
+        .status
+        .success());
+    fs::write(&config, r#"{"handoff":{"output_dir":"relative"}}"#).unwrap();
+    assert!(request()["error"].is_string());
+}
+
+#[test]
 fn desktop_bridge_isolates_profiles_and_integrations() {
     let a = Env::new();
     let b = Env::new();
@@ -2170,4 +2198,91 @@ fn invalid_or_stale_prompt_edits_keep_settings_intact() {
         assert!(e.prompt(json!({"kind":"load"}))["error"].is_string());
         assert_eq!(fs::read_to_string(&config).unwrap(), raw);
     }
+}
+
+#[test]
+fn claude_failed_login_is_cached_without_counting_http_requests() {
+    let e = Env::new();
+    let root = e.0.path().join("claude");
+    let gate = root.join("usage-guard/refresh.json");
+    climit::write(
+        &root.join(".credentials.json"),
+        &json!({"claudeAiOauth":{"expiresAt":0}}),
+    )
+    .unwrap();
+    let read = || serde_json::from_str::<V>(&e.cmd("claude json")).unwrap();
+    let first = read();
+    assert!(first["error"].as_str().unwrap().contains("Sign in"));
+    let cached = read();
+    assert_eq!(first["error"], cached["error"]);
+    assert_eq!(
+        cached["diagnostics"]["next_check_at"],
+        climit::read(&gate).unwrap()["checked"].as_i64().unwrap() + 300
+    );
+    assert_eq!(
+        cached["diagnostics"]["last_24h"],
+        json!({"checks":1,"requests":0,"errors":1,"successful":0,"rate_limited":0})
+    );
+    assert!(e.fails("claude refresh").contains("Sign in"));
+    assert_eq!(read()["diagnostics"], cached["diagnostics"]);
+}
+
+#[test]
+fn claude_cooldown_diagnostics_and_hook_safety() {
+    let e = Env::new();
+    let root = e.0.path().join("claude");
+    let dir = root.join("usage-guard");
+    let t = now();
+    climit::write(
+        &dir.join("refresh.json"),
+        &json!({"retry":t+300,"checked":t}),
+    )
+    .unwrap();
+    let checks = dir.join("checks.json");
+    climit::write(
+        &checks,
+        &json!([[t-86400,"Ok"],[t-1200,"Ok"],[t,{"Http":429}]]),
+    )
+    .unwrap();
+    let sample = |pct, age| {
+        climit::write(
+            &root.join("usage.json"),
+            &json!({"at":t-age,"api_at":t-age,"seven_day":{"used_percentage":pct}}),
+        )
+        .unwrap()
+    };
+    sample(92, 30);
+    let read = || serde_json::from_str::<V>(&e.cmd("claude json")).unwrap();
+    let current = read();
+    assert_eq!(
+        current["diagnostics"]["last_24h"],
+        json!({"checks":2,"requests":2,"errors":1,"successful":1,"rate_limited":1})
+    );
+    assert_eq!(current["diagnostics"]["next_check_at"], t + 300);
+    assert_eq!(read()["diagnostics"], current["diagnostics"]);
+    fs::remove_file(&checks).unwrap();
+    fs::create_dir(&checks).unwrap();
+    assert!(e.cmd("claude hook").contains("deny"));
+    sample(92, 1900);
+    assert!(e.cmd("claude hook").is_empty());
+    assert_eq!(read()["state"], "stale");
+}
+
+#[test]
+fn claude_status_line_wins_and_disabled_history_skips_check_log() {
+    let e = Env::new();
+    let dir = e.0.path().join("claude/usage-guard");
+    e.cmd("claude history off");
+    e.run(
+        "claude statusline",
+        json!({"rate_limits":{"seven_day":{"used_percentage":37}}}),
+    );
+    let read = || serde_json::from_str::<V>(&e.cmd("claude json")).unwrap();
+    let sample = read();
+    assert_eq!(sample["source"], "statusline");
+    assert_eq!(sample["refresh"], "cached");
+    assert!(!dir.join("refresh.json").exists());
+    e.fails("claude refresh");
+    assert!(read()["diagnostics"]["last_24h"].is_null());
+    assert!(!dir.join("checks.json").exists());
 }

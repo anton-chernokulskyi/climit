@@ -68,6 +68,8 @@ jobs:
           npm run version:check
           node --test tests/check-ci.mjs
       - run: cargo test --locked
+      - name: Read Beta 3 handoffs with the current CLI
+        run: node tests/handoff-upgrade.mjs target/debug/climit${{ runner.os == 'Windows' && '.exe' || '' }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: npm run build
       - if: runner.os != 'Linux'

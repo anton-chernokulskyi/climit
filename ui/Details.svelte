@@ -1,8 +1,14 @@
 <script>
-  import { pools, pct, poolName, states, problem } from "./view";
+  import { pools, pct, poolName, states, problem, timestamp } from "./view";
   import Meters from "./Meters.svelte";
   import Icon from "./Icon.svelte";
   export let s, product, go, act, busy;
+  const sources = {
+    api: "Claude API", statusline: "Claude Code status line",
+    "codex-session": "Local Codex sessions", agy: "Antigravity CLI",
+  };
+  $: info = s?.diagnostics;
+  $: counts = info?.last_24h;
 </script>
 
 {#if s}
@@ -47,7 +53,7 @@
           </b>
         </div>{/each}
       {#if g.updated_at}<small>
-          Updated {new Date(g.updated_at * 1000).toLocaleString()}
+          Last reading · {timestamp(g.updated_at)}
         </small>{/if}
     </div>
   {/each}
@@ -75,6 +81,36 @@
         </p>{/if}
     </div>
   {/if}
+  {#if info}
+    <details class="diagnostics">
+      <summary>Update details</summary>
+      <dl>
+        <dt>Source</dt><dd>{sources[s.source] ?? "—"}</dd>
+        {#if product === "claude"}
+          <dt>Last API update</dt><dd>{timestamp(info.api_at)}</dd>
+        {/if}
+        <dt>Next check after</dt><dd>{timestamp(info.next_check_at)}</dd>
+      </dl>
+      {#if counts}
+        <h4>Last 24 hours</h4>
+        <dl>
+          <dt>Checks</dt><dd>{counts.checks}</dd>
+          {#if product === "claude"}
+            <dt>API requests</dt><dd>{counts.requests}</dd>
+          {/if}
+          <dt>Successful</dt><dd>{counts.successful}</dd>
+          <dt>Failed</dt><dd>{counts.errors}</dd>
+          {#if product === "claude"}
+            <dt>HTTP 429 errors</dt><dd>{counts.rate_limited}</dd>
+          {/if}
+        </dl>
+      {:else if product === "codex"}
+        <p>Climit reads local usage events without contacting Codex.</p>
+      {:else}
+        <p>{s.settings?.history === false ? "Check counts are off with history." : "Check counts unavailable."}</p>
+      {/if}
+    </details>
+  {/if}
   <button class="link" on:click={() => go("history", product)}>
     Usage history<small>30 days</small><Icon name="right" />
   </button>
@@ -90,6 +126,12 @@
 {/if}
 
 <style>
+  .diagnostics { border-bottom: 1px solid var(--line); }
+  summary { cursor: pointer; padding: 12px 0; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 7px; margin: 0 0 14px; font-size: 12px; }
+  dt { color: var(--sub); }
+  dd { margin: 0; text-align: right; }
+
   .weekly-guard {
     display: block;
     text-align: left;

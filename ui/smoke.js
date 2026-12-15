@@ -1,9 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
 import { tick } from "svelte";
+import { guardEvent, readingTime, timestamp } from "./view";
 export async function smoke(data, go, back, openDialog, pendingSteps) {
   const check = (ok, message) => {
     if (!ok) throw Error(message);
   };
+  const mixed = {
+    claude: { state: "stale", error: "Update failed" },
+    codex: { state: "warn" },
+    antigravity: { groups: [{ id: "gemini", state: "stale" }, { id: "3p", state: "handoff" }] },
+  };
+  const clients = Object.keys(mixed);
+  check(guardEvent(mixed, clients)?.id === "antigravity", "stale pool cannot hide handoff");
+  mixed.codex.state = "stop";
+  check(guardEvent(mixed, clients)?.id === "codex", "stop takes priority over handoff");
+  mixed.codex.state = "warn";
+  mixed.antigravity.groups[1].state = "ok";
+  check(guardEvent(mixed, clients)?.state === "warn", "warning survives provider errors");
+  mixed.codex.state = "paused";
+  check(!guardEvent(mixed, clients), "provider issues stay out of guard events");
+  const now = 1767283200;
+  for (const [minutes, expected] of [[0, "Just now"], [59, "59 min ago"],
+    [60, "1 h ago"], [229, "3 h 49 min ago"], [1439, "23 h 59 min ago"],
+    [1440, timestamp(now - 86400, now)]]) {
+    check(readingTime(now - minutes * 60, now) === expected, "last reading age");
+  }
   check(
     data.antigravity.groups?.length === 2 &&
       data.codex.state === "ok" &&
@@ -43,7 +64,15 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
   }
   checkResets(".antigravity.client .meter");
   const claude = document.querySelector(".client.claude");
+  if (data.expect_source_error || data.expect_hook_error) {
+    check(document.querySelector("footer").textContent.includes("Monitoring only") &&
+      !document.querySelector(".guard-event"), "provider errors preserve guard controls");
+  }
   if (data.expect_source_error) {
+    check(claude.textContent.includes("Auto-retry") && !claude.querySelector(".reading button"),
+      "cooldown shown in the affected provider");
+    check(document.querySelector(".antigravity.client .reading button")?.textContent === "Retry",
+      "retry stays available for other providers");
     check(
       data.claude.retry_at &&
         claude.querySelector(".flag")?.textContent.trim() === "Rate limited" &&
@@ -52,6 +81,11 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
       "Claude cooldown keeps cached meters visible",
     );
     await go("details", "claude");
+    const diagnostic = document.querySelector(".diagnostics");
+    diagnostic.querySelector("summary").click();
+    check(diagnostic.open && diagnostic.textContent.includes("API requests") &&
+      diagnostic.textContent.includes("HTTP 429"), "Claude diagnostics");
+    diagnostic.open = false;
     check(
       document.body.innerText.includes("HTTP 429") &&
         !Array.from(document.querySelectorAll("button")).some(
@@ -95,6 +129,7 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
   await go("history", "antigravity");
   check(document.querySelectorAll("nav").length === 2, "pool history");
   await go("handoffs");
+  check(document.querySelector('button[aria-label="Open handoff folder"]'), "handoff folder action");
   const waitFor = async (selector) => {
     for (let i = 0; i < 100; i++) {
       const found = document.querySelector(selector);

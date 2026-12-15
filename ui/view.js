@@ -37,18 +37,22 @@ export const states = {
   off: "Guard off",
   stale: "Outdated",
 };
-export const priority = [
-  "stop",
-  "pacestop",
-  "stale",
-  "handoff",
-  "warn",
-  "pace",
-  "paused",
-  "off",
-];
-export const status = (s) =>
-  priority.find((key) => pools(s).some((g) => g?.state === key));
+const events = ["stop", "pacestop", "handoff", "warn"];
+const priority = [...events, "stale", "pace", "paused", "off"];
+
+export function status(sample) {
+  const groups = pools(sample);
+  return priority.find((key) => groups.some((g) => g?.state === key));
+}
+
+// Keep provider failures local, including failures in a sibling quota pool.
+export function guardEvent(data, visible) {
+  const clients = visible.map((id) => ({ id, state: status(data[id]) }));
+  for (const state of events) {
+    const event = clients.find((client) => client.state === state);
+    if (event) return event;
+  }
+}
 export function problem(s) {
   if (!s?.settings) return "Check settings";
   if (s.installed?.errors?.hook || s.installed?.errors?.status)
@@ -60,4 +64,26 @@ export function problem(s) {
       : "Update failed";
   if (!pools(s).some((g) => g.week || g.five_hour)) return "No usage yet";
   return "";
+}
+
+export function readingTime(seconds, now = Date.now() / 1000) {
+  if (!seconds || !Number.isFinite(+new Date(seconds * 1000))) return "—";
+  const minutes = Math.floor((now - seconds) / 60);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return minutes + " min ago";
+  if (minutes < 1440) {
+    const rest = minutes % 60;
+    return Math.floor(minutes / 60) + " h" + (rest ? " " + rest + " min" : "") + " ago";
+  }
+  return timestamp(seconds, now);
+}
+
+export function timestamp(seconds, now = Date.now() / 1000) {
+  const d = new Date(seconds * 1000);
+  if (!seconds || !Number.isFinite(+d)) return "—";
+  return d.toLocaleString(undefined, {
+    day: "numeric", month: "short",
+    year: d.getFullYear() === new Date(now * 1000).getFullYear() ? undefined : "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
 }

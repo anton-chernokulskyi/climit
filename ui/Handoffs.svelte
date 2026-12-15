@@ -155,9 +155,10 @@
       }
     }
   }
-  async function reveal() {
+  export async function reveal() {
+    message = "";
     try {
-      await invoke("reveal", { folder: selected.project, id: selected.id });
+      await invoke("reveal", { wsl, folder: selected?.project ?? null, id: selected?.id ?? null });
     } catch (e) {
       message = String(e);
     }

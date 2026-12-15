@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 1.0.0-beta.4
+
+Install Beta 4 manually. On macOS, quit Climit and replace the app in Applications from the universal DMG. On Windows, run the x64 setup EXE. For WSL 2, also update the Linux CLI in your selected distribution. Live WSL testing is pending. Keep the same profile to retain your settings, history and handoffs.
+
+### Added
+
+- Open the complete handoff folder from the Handoffs toolbar, including custom locations and the selected WSL distribution.
+- CI and release packaging check that Beta 3 handoffs remain readable and unchanged in default and custom stores.
+- Open Update details for the reading source and next check time. Claude Code and Antigravity show local 24-hour check counts. Claude Code also shows API requests, HTTP 429 responses and the last successful API update.
+
+### Changed
+
+- Claude usage checks adjust to activity and nearby thresholds. Fresh status-line data can defer API requests. Repeated HTTP 429 responses increase the minimum wait to 5, 10, 20, 30 and 60 minutes. Longer server delays take priority.
+- The footer keeps guard controls visible during warnings, handoffs and stops. Each provider shows its own errors, retry button or automatic retry time. Last reading switches from minutes to hours and minutes, then to a date and time after 24 hours.
+- Codex allocates less memory when scanning long session logs. Cached Codex and Antigravity reads avoid a second usage file read.
+
+### Fixed
+
+- A failed Claude check remains visible between retries. Repeated manual refreshes share a short cooldown with the desktop app and hooks.
+
 ## 1.0.0-beta.3
 
 Install Beta 3 manually. On macOS, quit Climit and replace the app in Applications with the copy from the universal DMG. On Windows, run the x64 setup EXE. For WSL 2, also update the Linux CLI in your selected distribution. Live WSL testing is pending. Existing settings and history stay in place.

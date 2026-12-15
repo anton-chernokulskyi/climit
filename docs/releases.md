@@ -38,6 +38,14 @@ again. A failed push check blocks the draft. Rerun that check after a transient
 failure. Signing requires successful tests and packages from the selected
 revision. Only packages built by the current release run enter the signing job.
 
+The native CI jobs and each direct release package run
+`node tests/handoff-upgrade.mjs <path-to-climit>` against an isolated Beta 3
+store. The release check uses the CLI from the universal Mac app or the
+Windows or Linux release binary, even when push checks are reused. A failure
+blocks the draft. Keep the Beta 3 fixture when adding new storage formats.
+Add a fixture for each new format and verify it against the version that
+wrote it. This checks data compatibility independently of OS installer tests.
+
 ## Prepare a draft
 
 Work on main with a reviewed, clean checkout. Use patch versions for fixes, minor versions for backwards-compatible features and major versions for breaking CLI, config or data changes. For test builds use a suffix like `-beta.1` or `-rc.1`. Prereleases stay out of the stable feed and tap.

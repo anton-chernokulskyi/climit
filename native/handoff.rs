@@ -563,6 +563,19 @@ fn collect(root: &Path, rows: &mut Vec<V>, compact: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn open_root() -> Result<PathBuf> {
+    let (root, _) = Store::location()?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&root)?;
+    safe_dir(&root)?;
+    Ok(root)
+}
+
 pub fn journal() -> Result<Vec<V>> {
     let (output, _) = Store::location()?;
     let mut rows = Vec::new();

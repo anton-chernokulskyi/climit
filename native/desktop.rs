@@ -348,13 +348,29 @@ async fn records(
 }
 
 #[tauri::command]
-async fn reveal(app: AppHandle, folder: String, id: String) -> Result<(), String> {
+async fn reveal(
+    app: AppHandle,
+    wsl: Option<String>,
+    folder: Option<String>,
+    id: Option<String>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
-        anyhow::ensure!(
-            source::selected(&app.state::<Cache>()).is_none(),
-            "Open Linux folders within WSL"
-        );
-        let dir = handoff::record_dir(&folder, &id)?;
+        let cache = app.state::<Cache>();
+        anyhow::ensure!(source::selected(&cache) == wsl, "Source changed");
+        let dir = match (wsl.as_deref(), folder, id) {
+            (None, Some(project), Some(id)) => handoff::record_dir(&project, &id)?,
+            (None, None, None) => handoff::open_root()?,
+            (Some(name), None, None) => {
+                let root = source::request(Some(name), Request::HandoffRoot {})?;
+                bridge::wsl::explorer_path(
+                    name,
+                    root.as_str()
+                        .ok_or_else(|| anyhow::anyhow!("Missing Linux directory"))?,
+                )?
+            }
+            _ => anyhow::bail!("Invalid handoff selection"),
+        };
+        anyhow::ensure!(source::selected(&cache) == wsl, "Source changed");
         #[cfg(target_os = "macos")]
         let mut cmd = std::process::Command::new("/usr/bin/open");
         #[cfg(windows)]

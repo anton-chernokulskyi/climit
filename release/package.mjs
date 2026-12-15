@@ -74,6 +74,7 @@ if (process.platform === "darwin") {
   sign(app);
   verify(app);
   process.env.CLIMIT_EXPECT_CHANNEL = "direct";
+  run("node", "tests/handoff-upgrade.mjs", bin + "climit");
   smoke(app);
   run("tar", "-czf", prefix + ".app.tar.gz", "-C", dirname(app), "Climit.app");
   const stage = resolve("target/distribution");
@@ -114,6 +115,7 @@ if (process.platform === "darwin") {
     prefix + "-brew.zip",
   );
 } else if (process.platform === "win32") {
+  run("node", "tests/handoff-upgrade.mjs", "target/release/climit.exe");
   const folder = "target/release/bundle/nsis";
   const files = readdirSync(folder).filter((n) => n.endsWith(".exe"));
   if (files.length !== 1) throw Error("Expected one NSIS setup");
@@ -130,4 +132,7 @@ if (process.platform === "darwin") {
     "target/release",
     "climit.exe",
   );
-} else cli("target/release", "linux-" + process.arch);
+} else {
+  run("node", "tests/handoff-upgrade.mjs", "target/release/climit");
+  cli("target/release", "linux-" + process.arch);
+}

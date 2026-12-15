@@ -88,7 +88,7 @@ impl Profile {
                 }
             },
             input["transcript_path"].as_str(),
-            false,
+            Check::Hook,
             false,
             c,
         )?;

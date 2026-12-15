@@ -17,6 +17,7 @@ mod process;
 mod providers;
 pub use antigravity::{executable as agy_executable, AGY};
 use policy::{evaluate, Decision};
+use providers::Check;
 pub const PRODUCTS: [&str; 3] = ["claude", "codex", AGY];
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -294,23 +295,30 @@ impl Profile {
         history: bool,
     ) -> Result<V> {
         Ok(self
-            .measure_with_config(model, transcript, force, history, self.config()?)?
+            .measure_with_config(
+                model,
+                transcript,
+                if force { Check::Force } else { Check::Auto },
+                history,
+                self.config()?,
+            )?
             .0)
     }
     fn measure_with_config(
         &self,
         model: &str,
         transcript: Option<&str>,
-        force: bool,
+        mode: Check,
         history: bool,
         c: V,
     ) -> Result<(V, Decision)> {
+        let hook = mode == Check::Hook;
         let t = now();
         let history = history && c["history"] != false;
         use providers::Refresh;
         let mut retry_at = None;
         let (mode, error, local) = if self.detected() {
-            match self.refresh(transcript, force, t) {
+            match self.refresh(transcript, mode, t, &c) {
                 Ok(Refresh::RateLimited(until)) => {
                     retry_at = Some(until);
                     let when = chrono::DateTime::from_timestamp(until, 0)
@@ -323,6 +331,7 @@ impl Profile {
                     )
                 }
                 Ok(Refresh::Updated) => ("updated", None, None),
+                Ok(Refresh::CachedUsage(v)) => ("cached", None, Some(v)),
                 Ok(Refresh::Cached) => ("cached", None, None),
                 Ok(Refresh::Busy) => ("busy", None, None),
                 Ok(Refresh::Unsaved(sample, error)) => {
@@ -342,13 +351,20 @@ impl Profile {
             Some(v) => v,
             None => read(&self.usage)?,
         };
+        let diagnostics = if hook {
+            V::Null
+        } else {
+            providers::diagnostics::report(self, &u, &c, t)
+        };
         if self.name == AGY {
             let (mut s, decision) = self.agy_snapshot(&u, &c, t, model, error, history);
+            s["diagnostics"] = diagnostics;
             s["refresh"] = json!(mode);
             return Ok((s, decision));
         }
         let (mut s, decision) = evaluate(self.name, &c, &u, t, model);
         s["refresh"] = json!(mode);
+        s["diagnostics"] = diagnostics;
         s["error"] = json!(error);
         if let Some(until) = retry_at {
             s["retry_at"] = json!(until);

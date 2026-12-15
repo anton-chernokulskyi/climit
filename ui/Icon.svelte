@@ -2,6 +2,7 @@
   export let name;
   export let size = 16;
   const paths = {
+    folder: "M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18",
     history: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2",
     handoff: "M4 5h10M4 10h7M4 15h5M12 16h9m-4-4 4 4-4 4",
     refresh: "M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4",

@@ -2,7 +2,7 @@
 
 Track **Claude Code, Codex and Google Antigravity** usage from the macOS menu bar, Windows tray or CLI. Check reset times, set limits and ask your agent for a Markdown handoff before a stop.
 
-**[Download Beta 3](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.3)** · [Installation](#install-and-update) · [CLI](#cli) · [Windows with WSL 2](#windows-tray-with-wsl-2) · [Changelog](CHANGELOG.md)
+**[Download Beta 4](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.4)** · [Installation](#install-and-update) · [CLI](#cli) · [Windows with WSL 2](#windows-tray-with-wsl-2) · [Changelog](CHANGELOG.md)
 
 ## See how much room you have left
 
@@ -53,7 +53,7 @@ Climit works with your existing agent or orchestrator. It stores handoffs locall
 
 ## Install and update
 
-**[Download Climit 1.0.0 Beta 3](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.3)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
+**[Download Climit 1.0.0 Beta 4](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.4)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
 
 Install beta updates manually. On macOS, quit Climit before replacing the app. On Windows, run the new installer. If you use WSL 2, update the Linux CLI to match. Homebrew, the standalone installer and desktop update checks follow stable releases only. See the [beta checklist](docs/beta.md).
 
@@ -85,7 +85,7 @@ Use `sh install-cli.sh --upgrade` for a managed binary. After removing any hooks
 
 ```sh
 openssl dgst -sha256 -verify release/checksums.pem -signature SHA256SUMS.sig SHA256SUMS
-openssl dgst -sha256 Climit-1.0.0-beta.3-macOS-universal.dmg
+openssl dgst -sha256 Climit-1.0.0-beta.4-macOS-universal.dmg
 ```
 
 See [changes](CHANGELOG.md), [contributing](CONTRIBUTING.md) and [publishing](docs/releases.md).
@@ -106,9 +106,9 @@ On macOS and Linux, `sh install.sh` in a checkout installs the standalone CLI to
 
 ## Windows tray with WSL 2
 
-**Preview in Beta 3.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
+**Preview in Beta 4.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
 
-1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports Beta 3.
+1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports Beta 4.
 2. In the Windows tray app, open **Settings → Environment → Find WSL distributions**. Select a trusted distribution. Climit checks the Linux CLI before saving the choice.
 3. Check the distribution name in the panel header. Usage, history, guard settings, integrations and handoffs now use that Linux profile. Enable hooks separately if desired. Theme, startup and app updates stay on Windows.
 
@@ -178,7 +178,13 @@ Codex selects events by timestamp within a bounded file tail (64 KiB, extended t
 
 Use `doctor` to investigate invalid settings. TOML syntax errors report the location when available and omit the source line. Unknown Climit settings stay on disk and are omitted from public configuration output. Hooks skip malformed optional history, notifications, warning or handoff settings for that invocation. An ambiguous guard configuration such as duplicate keys or an invalid stop threshold produces an error. Clients can handle hook errors differently. Climit leaves these files unchanged.
 
-When Claude rate-limits usage checks (HTTP 429), Climit keeps the original observation times and reports `retry_at` as Unix seconds. Repeated limits increase the minimum wait from 5 to 10 to 15 minutes. A longer Retry-After delay takes precedence up to 24 hours. Manual refresh respects this wait. Other providers continue independently.
+### Usage checks
+
+Climit shares a Claude refresh lock and schedule across the desktop app, CLI and hooks for each profile. Automatic API checks normally wait 15 minutes while idle, 5 minutes after activity and 2 minutes within five percentage points of a weekly threshold or the five-hour handoff threshold. Activity comes from Climit hooks, status-line readings or a change in measured usage. A window reset can bring a check forward. Fresh status-line readings can defer an API call when they cover the known windows. Model-specific limits still need API readings.
+
+After HTTP 429, the minimum wait grows from 5 to 10, 20, 30 and 60 minutes. A longer Retry-After takes precedence. Manual refresh respects this wait and reuses checks completed in the past 15 seconds. Other failures normally wait five minutes before an automatic retry. A cached error does not advance observation times or count as another request. A successful API check clears the error.
+
+Select a provider and expand **Update details**. The next check time is the earliest scheduled check, subject to app activity and new readings. The CLI exposes the same information under `diagnostics` in JSON. Claude checks include login failures that sent no request. HTTP 429 responses are a subset of failures. Antigravity counts attempts to refresh via `agy`. Codex reads local files and has no API request counter. The counts cover this Climit profile only.
 
 Claude updates the five-hour and weekly windows independently. A missing, expired or invalid window cannot replace a live reading. The API request start time and status-line receipt time are compared per window. If timestamps tie, the last accepted write wins. Without a client timestamp, two still-valid status-line readings can only be ordered by arrival.
 
@@ -191,6 +197,22 @@ Usage pacing uses a cumulative fraction of the full seven-day allowance. Day one
 Run `climit handoff` to capture a technical checkpoint and print a summary prompt. This works even when automatic handoffs are off. Climit keeps records separate by project, worktree and session. Automatic snapshots omit file contents and transcripts.
 
 See [Handoff and events](docs/handoff.md) for portable exports, optional templates, scripts and limitations. The [project principles](AGENTS.md) guide contributions.
+
+### Keep handoffs across updates
+
+Beta and stable builds use the same local store. Replacing the app or reinstalling it under the same user account keeps your records as long as you keep that folder. There is no cloud copy. **Handoffs → Open handoff folder** (the folder icon next to Refresh) opens the entire store, including projects hidden by filters.
+
+| Profile | Default folder |
+| --- | --- |
+| macOS or Linux | `~/.climit/handoffs` |
+| Windows | `%USERPROFILE%\.climit\handoffs` |
+| WSL 2 | `~/.climit/handoffs` inside the selected distribution |
+
+`CLIMIT_HOME` replaces the `.climit` base. A configured [handoff.output_dir](docs/handoff.md#storage) takes precedence. Back up each profile separately, especially before removing a WSL distribution. Keep the store outside the installation directory.
+
+1. Finish any pending summaries, close clients that can write handoffs and quit Climit.
+2. Copy the whole handoff folder, including hidden files, to a private backup. Preserve the directory structure. If you use custom paths, keep a separate copy of the base folder's `config.json` if present. Notes and project paths may be sensitive.
+3. To restore, keep a separate copy of any newer records first. Restore the folder to its original location without overwriting newer files. Reapply custom paths if needed. Open **Handoffs** or run `climit handoff list --all` and check a saved summary. Moving a project changes its project-specific lookup, but the global journal still lists the old path.
 
 ## Google Antigravity
 
@@ -217,6 +239,7 @@ Only the CLI account is visible to Climit. Using a different account in the app 
 
 - Claude usage comes from the status line and the Anthropic OAuth usage endpoint. The Rust client reads Claude Code credentials from the macOS Keychain or the client credentials file. It sends the access token only to Anthropic. A valid login and a compatible subscription are required.
 - Codex usage comes from local session logs. A hook can use a fresh quota event from the current session. General scans keep the five most recently modified rollout paths and compare quota timestamps near the ends of those files. It does not send conversations to a server.
+- With history enabled, Claude and Antigravity store check times and outcomes in a local `checks.json` beside `refresh.json`. Counts cover the last 24 hours. Old entries drop out on the next recorded check. No response bodies, prompts or credentials are recorded. The per-provider `history off` command stops new entries without deleting existing data.
 - Settings and hourly usage history are stored under `~/.claude/usage-guard` and `~/.codex/climit`. The desktop app, explicit refresh and history commands record up to 30 days of samples. Hooks, status and JSON skip history I/O. Each entry contains the sample time, percentage and reset time. The projection extrapolates the average since reset after one hour. Values above 100% indicate a likely early limit.
 - Alternative profiles use `CLAUDE_CONFIG_DIR` and `CODEX_HOME` in the environment of the running process. Use absolute profile paths outside Git worktrees. Desktop clients and hooks must use the same profile. A single profile represents a single account. Keep separate accounts in separate profiles.
 - Integration edits check target directories before creating backups. Keep integration targets outside Git worktrees and avoid symlinks and junctions for these directories. Integration edits back up existing JSON and TOML files beside the originals. Those backups may include private settings. Ambiguous JSON keys or numeric spellings that cannot be reproduced safely cause the edit to fail before any client settings are written. A corrupt usage cache can be replaced when a new sample is available. The original is saved as `usage.json.bad-*`. Settings are never reset by cache recovery.

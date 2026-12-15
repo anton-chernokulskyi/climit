@@ -12,7 +12,7 @@ struct Event {
 }
 impl Event {
     fn parse(line: &[u8], now: i64) -> Option<Self> {
-        if !line.windows(13).any(|s| s == b"\"rate_limits\"") {
+        if !std::str::from_utf8(line).ok()?.contains("\"rate_limits\"") {
             return None;
         }
         let v: V = serde_json::from_slice(line).ok()?;
@@ -86,7 +86,7 @@ fn event(path: &Path) -> Option<(i64, V)> {
     for size in [65536, 4 * 1024 * 1024] {
         let start = len.saturating_sub(size);
         file.seek(SeekFrom::Start(start)).ok()?;
-        let mut data = Vec::new();
+        let mut data = Vec::with_capacity(len.min(size) as usize);
         (&mut file).take(size).read_to_end(&mut data).ok()?;
         if let Some(record) = parse_events(&data) {
             let complete = KEYS.iter().all(|k| !record.1[*k].is_null());

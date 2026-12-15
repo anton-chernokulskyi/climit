@@ -3,22 +3,15 @@ use policy::Measurement;
 
 use std::time::Duration;
 
-// Keep the server deadline separate from the local backoff for consecutive 429s.
-fn claude_backoff(now: i64, header: Option<&str>, previous: u64) -> (i64, u64) {
-    let count = previous.min(2) + 1;
-    let floor = 300 * count as i64;
-    let delay = header
-        .map(str::trim)
-        .and_then(|v| {
-            v.parse::<i64>().ok().or_else(|| {
-                chrono::DateTime::parse_from_rfc2822(v)
-                    .ok()
-                    .map(|d| d.timestamp() - now)
-            })
-        })
-        .unwrap_or(floor)
-        .clamp(floor, 86400);
-    (now + delay, count)
+mod claude;
+pub(super) mod diagnostics;
+use diagnostics::Outcome;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Check {
+    Auto,
+    Hook,
+    Force,
 }
 
 fn timestamp(v: &V) -> Option<i64> {
@@ -105,7 +98,7 @@ impl Profile {
         }
         read(&self.root.join(".credentials.json"))
     }
-    fn claude(&self, t: i64, gate: &Path, previous: u64) -> Result<Refresh> {
+    fn claude(&self, t: i64, previous: u64, outcome: &mut Outcome) -> Result<Refresh> {
         let creds = self.credentials()?;
         let c = &creds["claudeAiOauth"];
         ensure!(
@@ -125,28 +118,28 @@ impl Profile {
             .http_status_as_error(false)
             .build()
             .into();
+        *outcome = Outcome::Failed;
         let mut res = agent
             .get("https://api.anthropic.com/api/oauth/usage")
             .header("Authorization", format!("Bearer {token}"))
             .header("anthropic-beta", "oauth-2025-04-20")
             .header("User-Agent", format!("climit/{VERSION}"))
             .call()?;
+        if res.status() != 200 {
+            *outcome = Outcome::Http(res.status().as_u16());
+        }
         if res.status() == 429 {
             let header = res
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok());
-            let checked = now();
-            let (retry, count) = claude_backoff(checked, header, previous);
-            write(
-                gate,
-                &json!({"checked":checked,"retry":retry,"rate_limits":count}),
-            )?;
+            let retry = claude::backoff(now(), header, previous);
             return Ok(Refresh::RateLimited(retry));
         }
         ensure!(res.status() == 200, "Claude usage HTTP {}", res.status());
         let usage = api_usage(&res.body_mut().read_json()?, t)?;
         self.record_claude(&usage, t, true)?;
+        *outcome = Outcome::Ok;
         Ok(Refresh::Updated)
     }
 
@@ -188,14 +181,33 @@ impl Profile {
             changed = true;
         }
         if changed {
+            if !api {
+                if current["first_status_at"].is_null() {
+                    current["first_status_at"] = json!(at);
+                }
+                current["status_at"] = json!(at);
+            }
             current["at"] = json!(latest);
-            current["source"] = json!(if api { "api" } else { "statusline" });
+            current["source"] = json!(
+                if api && epoch(&current["status_at"]).is_none_or(|s| s <= at) {
+                    "api"
+                } else {
+                    "statusline"
+                }
+            );
             write(&self.usage, &current)?;
         }
         Ok(())
     }
     // The full scan has a cooldown. A hook's own rollout never does.
-    pub(super) fn refresh(&self, path: Option<&str>, force: bool, t: i64) -> Result<Refresh> {
+    pub(super) fn refresh(
+        &self,
+        path: Option<&str>,
+        mode: Check,
+        t: i64,
+        cfg: &V,
+    ) -> Result<Refresh> {
+        let force = mode == Check::Force;
         let gate = self.dir.join("refresh.json");
         let lock = refresh_lock(&self.dir);
         if self.name == "codex" {
@@ -217,30 +229,28 @@ impl Profile {
                 if let Some(msg) = meta["error"].as_str() {
                     anyhow::bail!("{msg}")
                 }
-                if read(&self.usage).is_ok_and(|v| valid_cache(&v, t) && v["groups"].is_array()) {
-                    return Ok(Refresh::Cached);
+                if let Some(v) = read(&self.usage)
+                    .ok()
+                    .filter(|v| valid_cache(v, t) && v["groups"].is_array())
+                {
+                    return Ok(Refresh::CachedUsage(v));
                 }
             }
-            self.refresh_agy(t)?;
+            let result = self.refresh_agy(t);
+            diagnostics::record(
+                self,
+                now(),
+                if result.is_ok() {
+                    Outcome::Ok
+                } else {
+                    Outcome::Failed
+                },
+                cfg,
+            );
+            result?;
             return Ok(Refresh::Updated);
         }
-        let old = read(&self.usage).ok().filter(|v| valid_cache(v, t));
-        if !locked {
-            return Ok(Refresh::Busy);
-        }
-        if let Some(retry) = epoch(&meta["retry"]).filter(|r| *r > t) {
-            return Ok(Refresh::RateLimited(retry));
-        }
-        if !force
-            && (recent(&meta["checked"], 60)
-                || old
-                    .as_ref()
-                    .is_some_and(|v| recent(&v["at"], 180) && recent(&v["api_at"], 600)))
-        {
-            return Ok(Refresh::Cached);
-        }
-        write(&gate, &json!({"checked":t}))?;
-        self.claude(t, &gate, meta["rate_limits"].as_u64().unwrap_or(0))
+        self.refresh_claude(&meta, cfg, mode, t, locked)
     }
     fn refresh_codex(
         &self,
@@ -261,13 +271,17 @@ impl Profile {
             .and_then(|v| epoch(&v["checked"]))
             .is_some_and(|at| (-5..15).contains(&(t - at)));
         let full = !matches!(lock, Ok(None)) && (force || old.is_none() || !recent);
-        let mut sample = self
-            .codex(self.current_rollout(path), full)
-            .filter(|sample| {
-                old.is_none_or(|v| {
-                    sample["event_at"].as_f64() >= v["event_at"].as_f64().or(v["at"].as_f64())
-                })
-            });
+        let current = self.current_rollout(path);
+        if !full && current.is_none() && matches!(&lock, Ok(Some(_))) {
+            if let Some(v) = cached {
+                return Ok(Refresh::CachedUsage(v));
+            }
+        }
+        let mut sample = self.codex(current, full).filter(|sample| {
+            old.is_none_or(|v| {
+                sample["event_at"].as_f64() >= v["event_at"].as_f64().or(v["at"].as_f64())
+            })
+        });
         if let (Some(prior), Some(new)) = (cached.as_ref(), sample.as_mut()) {
             codex::repair(prior, new, t);
         }
@@ -330,6 +344,7 @@ pub(super) enum Refresh {
     Updated,
     RateLimited(i64),
     Cached,
+    CachedUsage(V),
     Busy,
     Local(V),
     Unsaved(V, String),
@@ -348,10 +363,12 @@ mod tests {
             (Some("720"), 0, 720),
             (Some("Tue, 14 Nov 2023 22:33:20 GMT"), 0, 1200),
             (Some("invalid"), 1, 600),
-            (None, u64::MAX, 900),
-            (Some("90000"), 2, 86400),
+            (None, 2, 1200),
+            (None, 3, 1800),
+            (None, u64::MAX, 3600),
+            (Some("90000"), 2, 90000),
         ] {
-            assert_eq!(claude_backoff(t, header, previous).0, t + delay);
+            assert_eq!(claude::backoff(t, header, previous), t + delay);
         }
     }
 

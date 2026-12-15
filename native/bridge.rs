@@ -11,6 +11,7 @@ const MAX_REQUEST: u64 = 64 * 1024;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Probe,
+    HandoffRoot {},
     Prompt {
         action: handoff::prompt::Action,
     },
@@ -33,6 +34,7 @@ impl Request {
     pub fn local(self, cli: &Path) -> Result<V> {
         match self {
             Self::Prompt { action } => handoff::prompt::handle(action, cli),
+            Self::HandoffRoot {} => Ok(json!(handoff::open_root()?)),
             Self::Probe => Ok(json!(VERSION)),
             Self::Records { folder, id } => handoff::browse(folder.as_deref(), id.as_deref()),
             Self::Snapshot { name, force } => {
@@ -99,6 +101,45 @@ pub mod wsl {
             "Invalid WSL distribution name"
         );
         Ok(())
+    }
+
+    pub fn explorer_path(name: &str, path: &str) -> Result<PathBuf> {
+        validate(name)?;
+        let relative = path
+            .strip_prefix('/')
+            .context("Expected an absolute Linux directory")?;
+        ensure!(
+            relative.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && !part.ends_with([' ', '.'])
+                    && !part.contains(['\\', ':', '"', '<', '>', '|', '?', '*'])
+                    && !part.chars().any(char::is_control)
+            }),
+            "Cannot open this Linux directory in Explorer"
+        );
+        Ok(PathBuf::from(format!(
+            r"\\wsl.localhost\{name}\{}",
+            relative.replace('/', r"\")
+        )))
+    }
+
+    #[test]
+    fn explorer_paths_stay_in_the_selected_distribution() {
+        assert_eq!(
+            explorer_path("Ubuntu", "/home/user/My notes").unwrap(),
+            PathBuf::from(r"\\wsl.localhost\Ubuntu\home\user\My notes")
+        );
+        for bad in [
+            "relative",
+            "/../file",
+            "//other/share",
+            "/C:/notes",
+            "/dir\\..\\file",
+            "/a/.. /b",
+        ] {
+            assert!(explorer_path("Ubuntu", bad).is_err());
+        }
+        assert!(explorer_path("../other", "/home/user").is_err());
     }
 
     fn decode(bytes: &[u8]) -> Result<Vec<String>> {

@@ -296,6 +296,24 @@ impl Policy {
     }
 }
 
+// Poll more often within five percentage points of a configured threshold.
+// This hint never changes enforcement or the lifetime of a reading.
+pub(super) fn near_threshold(c: &V, raw: &V, t: i64) -> bool {
+    let p = Policy::read(c, t);
+    let u = UsageSample::read(raw, t);
+    let near = |used: f64, limit: i64| used > 0. && used + 5. >= limit as f64;
+    let weekly = |used| {
+        (p.guard && near(used, p.stop))
+            || (p.warnings && near(used, p.warn))
+            || p.handoff_at.is_some_and(|at| near(used, at))
+    };
+    u.week.is_some_and(|w| weekly(w.used_percentage))
+        || u.models.iter().any(|(_, m)| weekly(m.used_percentage))
+        || (p.handoff_at.is_some()
+            && p.short_at > 0
+            && u.short.is_some_and(|w| near(w.used_percentage, p.short_at)))
+}
+
 pub(super) fn evaluate(name: &str, c: &V, raw: &V, t: i64, model: &str) -> (V, Decision) {
     let policy = Policy::read(c, t);
     let sample = UsageSample::read(raw, t);

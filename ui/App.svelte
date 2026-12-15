@@ -7,9 +7,7 @@
     logos,
     when,
     states,
-    priority,
-    status,
-    problem,
+    guardEvent,
   } from "./view";
   import Icon from "./Icon.svelte";
   import Meters from "./Meters.svelte";
@@ -107,11 +105,7 @@
   const guarded = (s) => s?.installed?.hook === true && s.settings?.enabled;
   $: pauses = visible.filter((id) => guarded(data[id]));
   $: pausedId = pauses.find((id) => data[id].paused_until);
-  $: alert = priority.find((k) =>
-    k !== "paused" && k !== "off" && visible.some((id) => status(data[id]) === k),
-  );
-  $: problemId = visible.find((id) => problem(data[id]));
-  $: alertId = visible.find((id) => status(data[id]) === alert && alert);
+  $: event = page === "home" && ready ? guardEvent(data, visible) : undefined;
   async function setupGuard(id) {
     await go("profile", id);
     if (page === "profile" && product === id && data[id]?.settings?.enabled && data[id].installed?.hook === false)
@@ -220,7 +214,7 @@
         note(
           (key === "retry" ? [name] : visible).some((id) => data[id]?.error)
             ? "Check provider details"
-            : "Usage updated",
+            : "Usage checked",
         );
       if (["hook", "status"].includes(key))
         note("Restart " + names[name] + " to apply");
@@ -409,6 +403,13 @@
             Local only
           </small>{:else}<aside>
             <button
+              title="Open handoff folder"
+              aria-label="Open handoff folder"
+              on:click={() => handoffs.reveal()}
+            >
+              <Icon name="folder" />
+            </button>
+            <button
               title="Refresh handoffs"
               aria-label="Refresh handoffs"
               on:click={() => handoffs.refresh()}
@@ -462,7 +463,7 @@
             {:else if !ready && !visible.length}<div class="group">
                 <div class="readings"><Meters sample={{}} /></div>
               </div>
-            {:else}<Overview {data} {visible} {go} />{/if}
+            {:else}<Overview {data} {visible} {go} {busy} {act} />{/if}
           {:else if page === "history"}<History {data} {visible} bind:product />
           {:else if page === "handoffs"}<Handoffs
               bind:this={handoffs}
@@ -510,7 +511,18 @@
       {/key}
     </div>
   </div>
-  <footer inert={!!dialog}>
+  <footer inert={!!dialog} class:has-event={!!event}>
+    {#if event}
+      <div class="between guard-event" class:stop={event.state === "stop" || event.state === "pacestop"}
+        class:warn={event.state === "warn"} class:handoff={event.state === "handoff"}>
+        <span role="status">{names[event.id]} · {states[event.state]}</span>
+        {#if event.state === "handoff"}
+          <button on:click={() => go("handoffs", event.id)}>Handoffs</button>
+        {:else}
+          <button on:click={() => go("details", event.id)}>Details</button>
+        {/if}
+      </div>
+    {/if}
     {#if page === "settings" || welcome}
       <span>Climit {data.version}</span><button on:click={() => act("quit")}>
         Quit Climit
@@ -558,43 +570,23 @@
       {:else if guarded(current)}<button on:click={() => openDialog("pause")}>
           Pause guard
         </button>{/if}
-    {:else if busy || !ready}<span>Checking usage…</span>
-    {:else if alert}
-      <span class={alert}>{alert === "stop" ? "Weekly limit reached" : states[alert]}</span>
-      {#if alert === "stale" && !data[alertId]?.retry_at}<button
-          on:click={() => act("retry", true, alertId)}
-        >
-          Retry
-        </button>
-      {:else if alert === "handoff"}<button on:click={() => go("handoffs")}>
-          Handoffs
-        </button>
-      {:else}<button on:click={() => go("details", alertId)}>
-          Details
-        </button>{/if}
-    {:else if problemId}<span>{data[problemId].retry_at && problem(data[problemId]) === "Rate limited"
-          ? "Auto-retry after " + when(data[problemId].retry_at)
-          : problem(data[problemId])}</span><button
-        on:click={() => go("details", problemId)}
-      >
-        Details
-      </button>
+    {:else if !ready}<span>Checking usage…</span>
     {:else if pausedId}
       <span title={names[pausedId]}>
         {pauses.length > 1 ? names[pausedId] + " paused until" : "Paused until"}
         {when(data[pausedId].paused_until)}
       </span>
-      <button title={"Resume " + names[pausedId]} on:click={() => act("pause_until", 0, pausedId)}>Resume</button>
+      <button disabled={busy} title={"Resume " + names[pausedId]} on:click={() => act("pause_until", 0, pausedId)}>Resume</button>
     {:else if pauses.length}
       <span title={pauses.map((id) => names[id]).join(", ")}>
         Guard active{pauses.length < visible.length ? " · " + pauses.length + "/" + visible.length : ""}
       </span>
-      <button on:click={() => openDialog("pause")}>
+      <button disabled={busy} on:click={() => openDialog("pause")}>
         <Icon name="pause" size={14} />Pause guard
       </button>
     {:else}
       <span>Monitoring only</span>
-      <button on:click={() => openDialog("enable")}>Enable guard</button>
+      <button disabled={busy} on:click={() => openDialog("enable")}>Enable guard</button>
     {/if}
   </footer>
   {#if dialog}
