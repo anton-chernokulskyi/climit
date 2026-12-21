@@ -13,9 +13,9 @@ This is the visual target for 1.0.0. The HTML prototype uses synthetic data. Its
 
 ## Geometry
 
-Use logical pixels. The nominal width is 340, with 21 side padding, 20 corner radius, 51 header height and 43 footer height. Use 1-pixel separators, a restrained shadow and one continuous surface. A provider with two readings takes 111 pixels. Antigravity uses a single 224-pixel section with separate Gemini and Claude / GPT readings. Both pools share one preferences page.
+Use logical pixels. The nominal width is 340, with 21 side padding, 20 corner radius, 51 header height and 51 footer height including 8 extra pixels below the controls. Use 1-pixel separators, a restrained shadow and one continuous surface. A provider with two readings takes 111 pixels. Antigravity uses a single 224-pixel section with separate Gemini and Claude / GPT readings. Both pools share one preferences page.
 
-The reference overview heights are 205 for Claude alone, 316 with Codex, and 540 with all three clients. Measure visible content, including errors, font scaling and the actual providers. Shrink short pages. If the panel exceeds available height, scroll the body and keep navigation reachable. A sheet may temporarily expand a short panel. Never hide a provider because one reading failed.
+The reference overview heights are 213 for Claude alone, 324 with Codex, and 548 with all three clients. Measure visible content, including errors, font scaling and the actual providers. Shrink short pages. If the panel exceeds available height, scroll the body and keep navigation reachable. A sheet may temporarily expand a short panel. Never hide a provider because one reading failed.
 
 ## Appearance
 
@@ -35,7 +35,7 @@ Default to System. Light and Dark override the panel independently. Follow chang
 | Tray warning | #C57400 | #FFBD49 |
 | Tray stop | #DC302F | #FF746F |
 
-Preserve provider icons and align names to an 18-pixel icon. Use a five-pixel rounded usage rail, a percentage and a reset time per reported window. Collapse absent windows independently per pool. Status labels accompany color. On a stop, describe what the hook can block. Running work may continue.
+Preserve provider icons and align names to an 18-pixel icon. Use a five-pixel rounded usage rail, a percentage and a reset time per reported window. Collapse absent windows independently per pool. Status labels accompany color. Name the affected window or model. Show the most urgent alert in the footer and open the full list from the alert count. Default to a reset countdown with an option for local date and time. On a stop, describe what the hook can block. Running work may continue.
 
 ## B2 identity
 

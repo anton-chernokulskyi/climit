@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { tick } from "svelte";
-import { guardEvent, readingTime, timestamp } from "./view";
+import { waitingForUsage, guardEvents, usagePct, remaining, readingTime, timestamp } from "./view";
 export async function smoke(data, go, back, openDialog, pendingSteps) {
   const check = (ok, message) => {
     if (!ok) throw Error(message);
   };
+  const guardEvent = (d, ids) => guardEvents(d, ids)[0];
   const mixed = {
     claude: { state: "stale", error: "Update failed" },
     codex: { state: "warn" },
@@ -20,6 +21,37 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
   mixed.codex.state = "paused";
   check(!guardEvent(mixed, clients), "provider issues stay out of guard events");
   const now = 1767283200;
+  check(usagePct(89.6) === "89.6%" && usagePct(89.99) === "89.9%" &&
+    usagePct(99.99) === "99.9%" && usagePct(100) === "100%", "threshold precision");
+  check(remaining(now, now) === "—" && remaining(now+59, now) === "<1m" &&
+    remaining(now+3720, now) === "1h 2m" && remaining(now+183600, now) === "2d 3h", "countdown");
+  const sample = {settings:{enabled:true}, installed:{hook:false},
+    state:"ok", models:[{name:"Fable", used_percentage:96, signal:"stop"}],
+    five_hour:{used_percentage:94,signal:"handoff"}};
+  const events = () => guardEvents({claude: sample}, ["claude"]);
+  check(events().length === 2 && events()[0].label === "Stop threshold" &&
+    events()[1].label === "Handoff threshold", "monitoring describes thresholds");
+  sample.installed.hook = true;
+  sample.handoffs = [{pool:"five_hour"}];
+  check(events()[0].label === "Stop" && events()[1].source === "5h" &&
+    events()[1].label === "Handoff due", "connected guard actions");
+  sample.week = {used_percentage:94,signal:"stop"};
+  sample.models = [];
+  sample.blocked = true;
+  sample.handoffs = [];
+  check(events()[0].label === "Stop" && events()[1].label === "Handoff threshold" &&
+    !events()[1].active, "hard stop suppresses handoff actions");
+  sample.settings.enabled = sample.blocked = false;
+  sample.handoffs = [{pool:"weekly"}];
+  check(events()[1].label === "Handoff due" && events()[1].source === "Weekly" &&
+    !events()[2].active, "handoff follows its window with blocking off");
+  sample.settings.enabled = true;
+  sample.state = "stale";
+  check(waitingForUsage(sample) && !events().length, "stale guard waits");
+  sample.state = "ok";
+  check(!waitingForUsage(sample), "fresh guard resumes");
+  sample.state = "paused";
+  check(!events().length, "paused guards do not report actions");
   for (const [minutes, expected] of [[0, "Just now"], [59, "59 min ago"],
     [60, "1 h ago"], [229, "3 h 49 min ago"], [1439, "23 h 59 min ago"],
     [1440, timestamp(now - 86400, now)]]) {
@@ -31,10 +63,11 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
       data.claude.state === "ok",
     "provider samples",
   );
+  const modelCount = data.expect_hook_error ? 0 : data.expect_source_error ? 2 : 3;
   check(
     document.querySelectorAll(".client").length === 3 &&
-      document.querySelectorAll(".meter").length === 7 &&
-      document.querySelectorAll(".claude.client .meter").length === 1 &&
+      document.querySelectorAll(".meter").length === 7 + modelCount &&
+      document.querySelectorAll(".claude.client .meter").length === 1 + modelCount &&
       document.querySelectorAll(".codex.client .meter").length === 2,
     "overview",
   );
@@ -63,19 +96,59 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
     );
   }
   checkResets(".antigravity.client .meter");
+  const content = document.querySelector(".client").closest(".content");
+  const bounds = content.getBoundingClientRect();
+  for (const row of document.querySelectorAll(".client-main")) {
+    const rect = row.getBoundingClientRect();
+    check(Math.abs(rect.left - bounds.left) < 1 && Math.abs(rect.right - bounds.right) < 1 &&
+      row.querySelector(".heading").getBoundingClientRect().left > rect.left,
+      "provider spans the panel and keeps its content inset");
+  }
   const claude = document.querySelector(".client.claude");
+  if (modelCount) {
+    const [, fable, long] = claude.querySelectorAll(".meter");
+    check(fable.querySelector("span").textContent === "Fable" &&
+      fable.querySelector("b").textContent === "81%" &&
+      fable.querySelector("i").style.width === "81%" &&
+      fable.title === "Resets " + new Date(data.claude.models[0].resets_at * 1000).toLocaleString(),
+      "Fable has its own weekly meter and reset");
+    const label = long.querySelector("span");
+    check(label.title === "Long model display name" && label.scrollWidth > label.clientWidth &&
+      long.scrollWidth <= long.clientWidth && long.querySelector("b").textContent === "0%" &&
+      long.querySelector("small").textContent !== "—", "long model label and unused weekly limit");
+  }
+  if (modelCount === 3) {
+    check(claude.querySelector(".flag").textContent.includes("Opus · Handoff threshold") &&
+      claude.querySelector("b.handoff").textContent === "89.6%", "monitoring model alert");
+    document.querySelector("[data-alerts]").click();
+    await tick();
+    check(document.querySelectorAll(".sheet .alert-link").length === 2 &&
+      document.querySelector(".sheet").textContent.includes("Fable · Near limit"), "concurrent alerts");
+    back();
+    await tick();
+  }
   if (data.expect_source_error || data.expect_hook_error) {
-    check(document.querySelector("footer").textContent.includes("Monitoring only") &&
-      !document.querySelector(".guard-event"), "provider errors preserve guard controls");
+    check(document.querySelector("footer").textContent.includes(data.expect_hook_error ? "Check guard status" : "Monitoring only") &&
+      Boolean(document.querySelector(".guard-event")) === data.expect_source_error, "provider errors preserve guard controls");
   }
   if (data.expect_source_error) {
+    const body = document.querySelector(".scroll");
+    const required = ["header", ".content", "footer"].reduce(
+      (height, selector) => height + document.querySelector(selector).getBoundingClientRect().height, 0,
+    );
+    if (required + 12 <= window.screen.availHeight) {
+      for (let i = 0; i < 40 && body.scrollHeight > body.clientHeight; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      check(body.scrollHeight <= body.clientHeight, "overview fits model limits and provider alerts");
+    }
     check(claude.textContent.includes("Auto-retry") && !claude.querySelector(".reading button"),
       "cooldown shown in the affected provider");
     check(document.querySelector(".antigravity.client .reading button")?.textContent === "Retry",
       "retry stays available for other providers");
     check(
       data.claude.retry_at &&
-        claude.querySelector(".flag")?.textContent.trim() === "Rate limited" &&
+        claude.textContent.includes("Rate limited") &&
         claude.textContent.includes("Last reading") &&
         !claude.textContent.includes("Update failed"),
       "Claude cooldown keeps cached meters visible",
@@ -99,9 +172,9 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
   }
   const [week, short] = document.querySelectorAll(".antigravity.client .rail");
   check(
-    week.title === "Warning 80% · Handoff 85% · Stop 90%" &&
+    week.title.endsWith("Warning 80% · Handoff 85% · Stop 90%") &&
       week.querySelector('[data-mark="Stop"]')?.style.left === "90%" &&
-      short.title === "Handoff 90%" && short.querySelectorAll(".tick").length === 1,
+      short.title.endsWith("Handoff 90%") && short.querySelectorAll(".tick").length === 1,
     "provider thresholds by window",
   );
   if (!data.expect_source_error && !data.expect_hook_error) {
@@ -109,7 +182,7 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
     const footer = document.querySelector("footer");
     check(footer.textContent.includes(active ? "Guard active · 1/3" : "Monitoring only"),
       "footer reflects installed hooks");
-    footer.querySelector("button").click();
+    footer.querySelector(":scope > button").click();
     await tick();
     if (active) {
       check(document.querySelectorAll(".sheet .link").length === 3 &&
@@ -209,7 +282,7 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
     "brew update channel",
   );
   check(!!document.querySelector("[data-environment]") === data.windows, "environment");
-  check(document.querySelectorAll("select").length === 2, "appearance");
+  check(document.querySelectorAll("select").length === 3 && document.querySelector("[data-reset-time]"), "appearance");
   if (data.fixture && !data.expect_hook_error && !data.expect_source_error) {
     document.querySelector("[data-prompt-settings]").click();
     const custom = await waitFor("[data-prompt] nav button:nth-child(2):enabled");
@@ -253,6 +326,30 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
   await go("details", "codex");
   document.querySelector(".weekly-guard strong").click();
   await tick();
+  const guard = document.querySelector('[aria-describedby="guard-status"]');
+  const statusText = () => document.querySelector("#guard-status").textContent;
+  if (data.expect_hook_error) {
+    check(guard.disabled && !guard.checked && statusText().includes("unknown"), "unknown hook");
+  } else if (data.codex.installed.hook) {
+    check(guard.checked && statusText().includes("Guard active"), "connected guard");
+    guard.click();
+    await tick();
+    await waitFor('[aria-describedby="guard-status"]:enabled:not(:checked)');
+    check(statusText().includes("Blocking off"), "turning off keeps integration");
+    guard.click();
+    await tick();
+    await waitFor('[aria-describedby="guard-status"]:enabled:checked');
+    check(!document.querySelector(".sheet") && statusText().includes("Guard active"), "reuse hook");
+  } else {
+    check(!guard.checked && statusText().includes("Monitoring only"), "preference alone stays off");
+    guard.click();
+    await tick();
+    check(!guard.checked && document.querySelector(".sheet h3")?.textContent === "Enable Usage Guard?",
+      "explicit hook confirmation");
+    back();
+    await tick();
+    check(!guard.checked && !document.querySelector(".sheet"), "cancel keeps guard off");
+  }
   const allowance = '[aria-label="Increase allowance"]';
   const setPace = async (value) => {
     const select = await waitFor("[data-pacing]:enabled");
@@ -293,8 +390,9 @@ export async function smoke(data, go, back, openDialog, pendingSteps) {
     control.value = String(value);
     control.dispatchEvent(new Event("input"));
     await tick();
-    check(before.length === 3 && before.every((el) => el.isConnected && !el.disabled &&
-      getComputedStyle(el).opacity === "1"), "stable switches during edits");
+    check(before.length === 3 && before.every((el, i) => el.isConnected &&
+      (i === 0 && data.expect_hook_error ? el.disabled : !el.disabled && getComputedStyle(el).opacity === "1")),
+      "stable switches during edits");
   };
   const settings = async () => (await invoke("snapshot", { history: false })).codex.settings;
   const commit = async (control) => {

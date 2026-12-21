@@ -2,7 +2,7 @@
   import LimitSlider from "./LimitSlider.svelte";
   import Environment from "./Environment.svelte";
   import Icon from "./Icon.svelte";
-  import { clients, logos, names } from "./view";
+  import { clients, guarded, waitingForUsage, logos, names, when } from "./view";
   export let s;
   export let product;
   export let page;
@@ -21,10 +21,21 @@
     check = undefined,
     setAutomatic = undefined;
   export let draft = undefined;
+  export let connect = undefined;
+  export let countdown = true;
+  export let setCountdown = undefined;
   $: cfg = draft && s?.settings ? { ...s.settings, ...draft } : s?.settings;
   async function toggle(key, control) {
     const value = control.checked;
     if (!(await act(key, value))) control.checked = !value;
+  }
+  function changeGuard(control) {
+    if (s.installed?.hook !== true) {
+      control.checked = false;
+      if (s.installed?.hook === false) connect();
+      return;
+    }
+    return toggle("enabled", control);
   }
   async function pacing(control) {
     const previous = cfg.pace;
@@ -43,6 +54,16 @@
         {#each ["System", "Light", "Dark"] as t}<option value={t.toLowerCase()}>
             {t}
           </option>{/each}
+      </select>
+    </label>
+    <label>
+      <Icon name="history" />Reset times<select
+        data-reset-time
+        value={countdown ? "countdown" : "clock"}
+        on:change={(e) => setCountdown(e.currentTarget.value === "countdown")}
+      >
+        <option value="countdown">Countdown</option>
+        <option value="clock">Date &amp; time</option>
       </select>
     </label>
     <label>
@@ -121,21 +142,32 @@
     {#if product === "antigravity"}<p>
         Applies to Gemini and Claude / GPT
       </p>{/if}
-    {#if s.installed?.hook !== true}<p>
-        {s.installed?.hook == null
-          ? "Hook status unknown. Check Integrations."
-          : "Monitoring only. Install the hook to guard tool calls."}
-      </p>{/if}
     <div class="group">
       <h4>Weekly limit</h4>
       <label>
         <Icon name="guard" />Usage guard<input
           type="checkbox"
-          disabled={busy}
-          checked={cfg.enabled}
-          on:change={(e) => toggle("enabled", e.currentTarget)}
+          aria-describedby="guard-status"
+          disabled={busy || s.installed?.hook == null}
+          checked={guarded(s)}
+          on:change={(e) => changeGuard(e.currentTarget)}
         />
       </label>
+      <p class:waiting={waitingForUsage(s)} id="guard-status" role="status">
+        {#if s.installed?.hook == null}
+          Guard status unknown. Check Integrations.
+        {:else if !s.installed.hook}
+          Monitoring only. Tool calls won’t be blocked.
+        {:else if !guarded(s)}
+          Blocking off. The hook stays installed.
+        {:else if s.paused_until}
+          Paused until {when(s.paused_until, true)}
+        {:else if waitingForUsage(s)}
+          Guard enabled. Waiting for fresh weekly usage before blocking tool calls.
+        {:else}
+          Guard active for {names[product]}.
+        {/if}
+      </p>
       <LimitSlider {cfg} {busy} {act} />
     </div>
     <div class="group">

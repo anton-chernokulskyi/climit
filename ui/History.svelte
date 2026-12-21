@@ -1,5 +1,5 @@
 <script>
-  import { names, pct, pools, poolName } from "./view";
+  import { names, pct, usagePct, pools, poolName } from "./view";
   export let data;
   export let visible;
   export let product;
@@ -53,7 +53,7 @@
 <div class={"group " + product}>
   <h4>Weekly usage</h4>
   <div class="hero">
-    {pct(sample?.week?.used_percentage)} <small>used this week</small>
+    {usagePct(sample?.week?.used_percentage)} <small>used this week</small>
   </div>
   {#if sample?.history_error}<p class="error">{sample.history_error}</p>{/if}
   {#if rows.length > 1}

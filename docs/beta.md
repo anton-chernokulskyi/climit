@@ -1,9 +1,12 @@
-# Climit Beta 4 checklist
+# Climit Beta 5 checklist
 
 Try these during a normal week. Skip integrations you do not use. Keep the same app path throughout the test.
 
-- [ ] Verify the signed download. Confirm the app and bundled CLI report 1.0.0-beta.4. Check that the panel opens on the clicked display and follows the selected theme.
-- [ ] Open the handoff folder from the toolbar and verify that summaries from Beta 3 are readable.
+- [ ] Verify the signed download. Confirm the app and bundled CLI report 1.0.0-beta.5. Check that the panel opens on the clicked display and follows the selected theme.
+- [ ] Open the handoff folder from the toolbar and verify that summaries from Beta 3 and Beta 4 are readable.
+- [ ] Compare any Claude Code model limits with the shared weekly quota. Open the alert count and check that each alert names the right model or window.
+- [ ] Switch reset times between the countdown and local time. Verify that expired alerts clear without a manual refresh.
+- [ ] Turn off Automatic handoff and check that Warning and Stop remain adjustable. Restore your original setting.
 - [ ] Check Update details and verify that provider errors leave guard controls available.
 - [ ] Preview the default and custom prompts in Settings → Handoff. Check that existing handoffs remain intact.
 - [ ] Check that new profiles start with Usage pacing off and saved pacing modes survive an upgrade.

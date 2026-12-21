@@ -22,6 +22,9 @@ fn cli() -> PathBuf {
 mod indicator;
 #[path = "desktop/source.rs"]
 mod source;
+#[cfg(target_os = "macos")]
+#[path = "desktop/tooltip.rs"]
+mod tooltip;
 #[path = "desktop/updates.rs"]
 mod updates;
 use bridge::Request;
@@ -72,6 +75,7 @@ fn tray_coordinates_use_the_clicked_screen_scale() {
 #[derive(Default)]
 struct Cache {
     data: Mutex<V>,
+    changed: std::sync::Condvar,
     actions: Mutex<()>,
     picking: std::sync::atomic::AtomicBool,
     mode: Mutex<String>,
@@ -121,6 +125,7 @@ fn update_client(app: &AppHandle, name: &str, force: bool) {
             return;
         }
         let previous = std::mem::replace(&mut data[name], s);
+        state.changed.notify_one();
         (previous, compact(&data[name]))
     };
     let s = &current;
@@ -139,17 +144,52 @@ fn update_client(app: &AppHandle, name: &str, force: bool) {
     }
     draw(app);
 }
-fn notify(app: &AppHandle, name: &str, s: &V, old: &V) {
-    if s["alert"] == old["alert"] || s["state"] == "paused" {
-        return;
+// One timer for all pools. A refresh or settings change replaces the deadline.
+fn watch_limits(app: AppHandle) {
+    let cache = app.state::<Cache>();
+    let mut data = cache.data.lock().unwrap();
+    loop {
+        let deadline = PRODUCTS
+            .iter()
+            .flat_map(|name| {
+                let s = &data[*name];
+                std::iter::once(s).chain(s["groups"].as_array().into_iter().flatten())
+            })
+            .filter_map(|s| s["valid_until"].as_i64().filter(|end| *end > 0))
+            .min();
+        let Some(end) = deadline else {
+            data = cache.changed.wait(data).unwrap();
+            continue;
+        };
+        let time = chrono::Utc::now().timestamp_millis();
+        let delay = end.saturating_mul(1000).saturating_sub(time);
+        if delay > 0 {
+            data = cache
+                .changed
+                .wait_timeout(
+                    data,
+                    std::time::Duration::from_millis(delay.min(30000) as u64),
+                )
+                .unwrap()
+                .0;
+            continue;
+        }
+        for name in PRODUCTS {
+            if let Some(s) = data.get_mut(name) {
+                recheck_snapshot(s, time / 1000);
+            }
+        }
+        drop(data);
+        draw(&app);
+        if let Some(view) = app.get_webview_window("main") {
+            let _ = view.eval("window.climitRefresh?.()");
+        }
+        data = cache.data.lock().unwrap();
     }
-    let label = match s["alert"].as_str() {
-        Some("handoff") => "Handoff threshold",
-        Some("warn") => "Approaching weekly limit",
-        Some("stop") => "Weekly threshold reached",
-        Some("pace") => "Usage is ahead of your weekly pace",
-        Some("pacestop") => "Usage pacing threshold reached",
-        _ => return,
+}
+fn notify(app: &AppHandle, name: &str, s: &V, old: &V) {
+    let Some(label) = indicator::notification(s, old) else {
+        return;
     };
     let _ = app
         .notification()
@@ -403,8 +443,8 @@ fn fit(app: AppHandle, height: f64) {
     let (x, y) = (area.position.x, area.position.y);
     let scale = m.scale_factor();
     let width = ((340. * scale).round() as i32).min(area.size.width as i32);
-    let height = ((height.clamp(120., 600.) * scale).ceil() as i32)
-        .min((area.size.height as i32 - 10).max(1));
+    let height =
+        ((height.max(120.) * scale).ceil() as i32).min((area.size.height as i32 - 10).max(1));
     if let Some(a) = anchor {
         let pt = a.point;
         let right = x + area.size.width as i32 - width;
@@ -536,7 +576,7 @@ fn main() {
                 .separator()
                 .text("quit", "Quit Climit")
                 .build()?;
-            TrayIconBuilder::with_id("limits")
+            let builder = TrayIconBuilder::with_id("limits")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
@@ -546,9 +586,13 @@ fn main() {
                     }
                     _ => (),
                 })
-                .icon_templated(indicator::icon(None, 0, false))
-                .tooltip("Climit")
+                .icon_templated(indicator::icon(None, 0, false));
+            #[cfg(not(target_os = "macos"))]
+            let builder = builder.tooltip("Climit");
+            builder
                 .on_tray_icon_event(|tray, event| {
+                    #[cfg(target_os = "macos")]
+                    tooltip::handle(tray, &event);
                     if let TrayIconEvent::Click {
                         position,
                         button,
@@ -571,6 +615,8 @@ fn main() {
             if !std::env::args().any(|a| a == "--hidden") {
                 show(app.handle(), "home")
             }
+            let timer = app.handle().clone();
+            std::thread::spawn(move || watch_limits(timer));
             for name in PRODUCTS {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || loop {

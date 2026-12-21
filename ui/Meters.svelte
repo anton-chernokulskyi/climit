@@ -1,7 +1,10 @@
 <script>
-  import { pct, when } from "./view";
+  import { pct, usagePct, when, remaining } from "./view";
   export let sample;
   export let settings = undefined;
+  export let countdown = true;
+  export let now = undefined;
+  export let detailed = false;
   export let grouped = false;
   $: weeklyMarks = [
     ["Warning", settings?.warnings !== false ? sample.warn_at : null],
@@ -9,13 +12,13 @@
     ["Stop", settings?.enabled ? sample.stop : null],
   ];
   $: windows = [
-    ["Weekly", sample.week],
-    ["5 hours", sample.five_hour],
+    ["Weekly", sample.week, true],
+    ["5 hours", sample.five_hour, false],
+    ...(sample.models || []).map((model) => [model.name, model, true]),
   ].filter(([, w]) => w);
 </script>
 
-{#each windows as [label, w]}
-  {@const weekly = label === "Weekly"}
+{#each windows as [label, w, weekly]}
   {@const reset = weekly || w.used_percentage > 0 ? w.resets_at : null}
   {@const marks = (weekly ? weeklyMarks : [["Handoff", sample.five_hour_handoff_at]])
     .filter(([, value]) => Number.isFinite(value))}
@@ -26,15 +29,15 @@
       ? "Resets " + new Date(reset * 1000).toLocaleString()
       : undefined}
   >
-    <span>{label}</span>
-    <span class="rail" role="img" aria-label={hint || label} title={hint || undefined}>
+    <span class:truncate={w.name && !detailed} class:selectable={w.name && detailed} title={w.name}>{label}</span>
+    <span class="rail" role="img" aria-label={label + " " + usagePct(w.used_percentage) + " " + hint} title={[w.used_percentage + "% used", hint].filter(Boolean).join(" · ")}>
       <i style:width={Math.min(100, w?.used_percentage ?? 0) + "%"}></i>
       {#each marks as [name, value]}
         <span class="tick" data-mark={name} style:left={value + "%"}></span>
       {/each}
     </span>
-    <b>{pct(w?.used_percentage)}</b>
-    <small>{when(reset, weekly)}</small>
+    <b class:signal={!!w.signal} class={w.signal || ""}>{usagePct(w.used_percentage)}</b>
+    <small>{countdown ? remaining(reset, now) : when(reset, weekly)}</small>
   </div>
 {:else}<small>Usage · —</small>{/each}
 {#if grouped && sample.error}<small class="note truncate" title={sample.error}>

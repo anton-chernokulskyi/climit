@@ -16,9 +16,19 @@ mod policy;
 mod process;
 mod providers;
 pub use antigravity::{executable as agy_executable, AGY};
+pub use policy::recheck_snapshot;
 use policy::{evaluate, Decision};
 use providers::Check;
 pub const PRODUCTS: [&str; 3] = ["claude", "codex", AGY];
+
+// Keep the displayed value on the same side of each whole-percent cutoff.
+pub fn usage_percent(p: f64) -> String {
+    if p > 0. && p < 0.1 {
+        "<0.1%".into()
+    } else {
+        format!("{}%", (p * 10.).floor() / 10.)
+    }
+}
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn now() -> i64 {
@@ -130,7 +140,12 @@ impl Profile {
         settings["handoff"]
             .as_object_mut()
             .unwrap()
-            .retain(|key, _| matches!(key.as_str(), "enabled" | "gap" | "five_hour_at"));
+            .retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "enabled" | "gap" | "daily_gap" | "five_hour_at"
+                )
+            });
         if settings["handoff"].get("gap").is_none() {
             settings["handoff"]["gap"] = Self::defaults()["handoff"]["gap"].clone();
         }
@@ -484,6 +499,22 @@ mod tests {
             evaluate("claude", &c, &usage, now(), "Other").0["state"],
             "ok"
         );
+    }
+    #[test]
+    fn invalid_model_reset_cannot_trigger_a_stop() {
+        let t = now();
+        let scoped = |name| json!({"kind":"weekly_scoped","scope":{"model":{"display_name":name}},"percent":98});
+        let mut bad = scoped("Fable");
+        bad["resets_at"] = json!("broken");
+        let u = providers::api_usage(
+            &json!({"seven_day":{"utilization":24},"limits":[bad,scoped("Sonnet")]}),
+            t,
+        )
+        .unwrap();
+        let check = |model| evaluate("claude", &json!({}), &u, t, model).1.blocked;
+        assert!(!check("claude-fable-1"));
+        assert!(check("claude-sonnet-4"));
+        assert_eq!(u["seven_day"]["used_percentage"], 24);
     }
     #[test]
     fn expired() {

@@ -325,7 +325,37 @@ fn agy_integration_ownership() {
 fn agy_statusline() {
     let e = Env::new();
     let out=e.run("agy statusline",json!({"quota":{"gemini-weekly":{"remaining_fraction":0.75},"gemini-5h":{"remaining_fraction":0.3}}}));
-    assert!(out.contains("25.0%") && out.contains("70.0%"))
+    assert!(out.contains("25%") && out.contains("70%"));
+    let edge = e.run(
+        "agy statusline",
+        json!({"quota":{"gemini-weekly":{"remaining_fraction":0.10001}}}),
+    );
+    assert!(edge.contains("89.9%"));
+}
+#[test]
+fn agy_statusline_preserves_whole_percentages() {
+    let e = Env::new();
+    let mut quota = json!({});
+    for used in 0..=100 {
+        quota[format!("pool-{used}")] = json!({"remaining_fraction": (100-used) as f64 / 100.});
+    }
+    let out = e.run("agy statusline", json!({"quota":quota}));
+    for used in 0..=100 {
+        assert!(
+            out.contains(&format!("pool-{used} {used}%")),
+            "usage {used}%"
+        );
+    }
+}
+#[test]
+fn cli_does_not_round_usage_across_a_stop() {
+    let e = Env::new();
+    e.run(
+        "claude statusline",
+        json!({"rate_limits":{"seven_day":{"used_percentage":89.999,"resets_at":now()+3600}}}),
+    );
+    assert!(e.cmd("claude status").contains("week 89.9%"));
+    assert!(!e.cmd("claude hook").contains("deny"));
 }
 
 #[test]
@@ -1399,11 +1429,11 @@ fn claude_explicit_unknown_never_inherits_a_saved_model() {
         (json!(" Opus "), true),
         (json!({}), false),
     ] {
-        assert_eq!(
-            e.run("claude hook", json!({"session_id":"x","model":model}))
-                .contains("deny"),
-            blocked
-        );
+        let response = e.run("claude hook", json!({"session_id":"x","model":model}));
+        assert_eq!(response.contains("deny"), blocked);
+        if blocked {
+            assert!(response.contains("Opus weekly threshold reached"));
+        }
     }
     e.run(
         "claude statusline",
@@ -2081,6 +2111,29 @@ fn desktop_weekly_thresholds_are_atomic_and_ordered() {
     e.cmd("codex handoff off");
     assert!(save(1, 1, None).get("error").is_none());
     assert_eq!(e.get()["settings"]["handoff"]["gap"], 10);
+}
+
+#[test]
+fn desktop_and_hook_keep_daily_handoff_independent_of_weekly_edits() {
+    // Day one ceiling is ~19.3%. The original gap of 5 makes handoff due at ~14.3%.
+    for (weekly_gap, used, due) in [(2, 16, true), (8, 12, false)] {
+        let e = Env::new();
+        e.cmd("codex pace stop");
+        e.sample(used, 0, now() + 600000);
+        let bridge = |request| -> V {
+            let reply: V = serde_json::from_str(&e.run("desktop-bridge", request)).unwrap();
+            assert!(reply.get("error").is_none(), "{reply}");
+            reply["data"].clone()
+        };
+        bridge(json!({"op":"change","name":"codex","key":"weekly",
+            "value":{"stop":90,"warn_gap":10,"handoff_gap":weekly_gap}}));
+        let s = bridge(json!({"op":"snapshot","name":"codex","force":false}));
+        assert_eq!(e.hook("daily").contains("handoff requested"), due);
+        assert_eq!(s["handoff_due"], due);
+        assert_eq!(s["handoffs"][0]["pool"] == "daily", due);
+        assert_eq!(s["settings"]["handoff"]["daily_gap"], 5);
+        assert_eq!(s["settings"]["handoff"]["gap"], weekly_gap);
+    }
 }
 
 #[test]

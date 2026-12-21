@@ -1,5 +1,7 @@
 <script>
   import {
+    alertsFor,
+    hasUsage,
     names,
     logos,
     poolName,
@@ -11,13 +13,16 @@
     readingTime,
   } from "./view";
   import Meters from "./Meters.svelte";
-  export let data, visible, go, busy, act;
+  export let data, visible, go, busy, act, countdown, now;
 </script>
 
 {#each visible as id (id)}
   {@const s = data[id]}
   {@const issue = problem(s)}
-  {@const state = status(s)}
+  {@const alerts = alertsFor(s)}
+  {@const first = alerts[0]}
+  {@const state = first?.state || status(s)}
+  {@const caption = first ? first.source + " · " + first.label : states[state] || issue}
   {@const groups = pools(s)}
   {@const stale = groups.filter((g) => g.alert === "stale")}
   {@const oldest = Math.min(...stale.map((g) => g.updated_at).filter(Boolean))}
@@ -27,17 +32,20 @@
     <button class="client-main" on:click={() => go("details", id)}>
       <span class="heading">
         <img class={id} src={logos[id]} alt="" />{names[id]}
-        {#if state || issue}<span class="flag" title={issue || states[state]}>
-            {states[state] || issue}
-          </span>{/if}
+        {#if caption}<span class="flag truncate" title={caption}>{caption}</span>{/if}
       </span>
       {#each groups as g}
         {#if id === "antigravity"}<span class="pool truncate" title={g.name}>
             {poolName(g)}
           </span>{/if}
-        {#if g?.week || g?.five_hour}
-          <Meters sample={g} settings={s.settings} grouped={id === "antigravity"} />
-          {#if groups.length > 1 && g.state !== state && states[g.state]}<span
+        {#if hasUsage(g)}
+          <Meters
+            sample={g}
+            settings={s.settings}
+            grouped={id === "antigravity"}
+            {countdown} {now}
+          />
+          {#if groups.length > 1 && g.state !== state && g.state === "stale"}<span
               class="note"
             >
               {states[g.state]}

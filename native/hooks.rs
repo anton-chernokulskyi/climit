@@ -41,7 +41,7 @@ impl Profile {
             ("5h", &s["five_hour"]["used_percentage"]),
         ] {
             if let Some(p) = v.as_f64() {
-                parts.push(format!("{label} {p:.0}%"))
+                parts.push(format!("{label} {}", usage_percent(p)))
             }
         }
         Ok(parts.join(" · "))
@@ -106,7 +106,21 @@ impl Profile {
                 );
                 json!({"terminationBehavior":"terminate","injectSteps":[{"errorMessage":{"userMessage":msg}}]})
             } else {
-                deny(&format!("{} {reason} reached.", self.name))
+                let scope = if self.name == "claude"
+                    && decision.alert == "stop"
+                    && decision.trigger != "weekly"
+                {
+                    let model: String = decision
+                        .trigger
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(48)
+                        .collect();
+                    format!(" {model}")
+                } else {
+                    String::new()
+                };
+                deny(&format!("{}{scope} {reason} reached.", self.name))
             };
             // No optional operation can replace the decision or hold the hook
             // past its deadline. A failed worker closes the channel.

@@ -1,8 +1,8 @@
 <script>
-  import { pools, pct, poolName, states, problem, timestamp } from "./view";
+  import { pools, pct, poolName, states, status, alertsFor, problem, timestamp } from "./view";
   import Meters from "./Meters.svelte";
   import Icon from "./Icon.svelte";
-  export let s, product, go, act, busy;
+  export let s, product, go, act, busy, countdown, now;
   const sources = {
     api: "Claude API", statusline: "Claude Code status line",
     "codex-session": "Local Codex sessions", agy: "Antigravity CLI",
@@ -35,9 +35,9 @@
     <div class={"group " + product}>
       <h4>
         {product === "antigravity" ? poolName(g) : "Current usage"}
-        {states[g.state] ? " · " + states[g.state] : ""}
+        {status(g) ? " · " + states[status(g)] : ""}
       </h4>
-      <div class="readings"><Meters sample={g} settings={s.settings} /></div>
+      <div class="readings"><Meters sample={g} settings={s.settings} detailed {countdown} {now} /></div>
       {#if g.error && g.error !== s.error}<p>{g.error}</p>{/if}
       {#if g.alert === "stale"}<p>
           Outdated readings cannot enforce a stop.
@@ -47,11 +47,9 @@
           Day {g.budget.day} · Target {pct(g.budget.percent)} · Extra allowance {g.budget.slack} pp
         </p>
       {/if}
-      {#each g.models || [] as m}<div class="between">
-          <span class="selectable">{m.name}</span><b>
-            {pct(m.used_percentage)}
-          </b>
-        </div>{/each}
+      {#each alertsFor(s, [g]) as alert}
+        <p class={"signal selectable " + alert.state}>{alert.source} · {alert.label}</p>
+      {/each}
       {#if g.updated_at}<small>
           Last reading · {timestamp(g.updated_at)}
         </small>{/if}
@@ -70,13 +68,19 @@
       {#if !s.installed?.hook}
         <p>
           {s.installed?.hook === false
-            ? "Monitoring only. Install the hook in Guard settings to block new tool calls."
+            ? "Monitoring only. Turn on Usage guard to block new tool calls at your stop threshold."
             : "Hook status unknown. Check Integrations in Guard settings."}
+        </p>
+      {:else if !s.settings.enabled}<p>
+          Blocking off. The hook stays installed.
         </p>
       {:else if pools(s).some((g) => g.blocked)}<p>
           The hook blocks new tool calls. Work in progress may continue.
         </p>{/if}
-      {#if pools(s).some((g) => g.handoff_due)}<p>
+      {#if s.installed?.hook && s.settings.enabled && s.models?.some((m) => m.signal === "stop") && !s.blocked}
+        <p>Model stops apply only to calls using that model. Other models keep their own limits.</p>
+      {/if}
+      {#if s.installed?.hook && pools(s).some((g) => g.handoff_due)}<p>
           Handoff threshold reached. Open Handoffs to check for a saved summary.
         </p>{/if}
     </div>

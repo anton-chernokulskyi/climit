@@ -31,6 +31,7 @@ pub(super) struct Measurement {
     pub at: f64,
 }
 impl Measurement {
+    const MAX_AGE: i64 = 1800;
     pub fn read(raw: &V, fallback: &V) -> Option<Self> {
         let at = raw
             .get("observed_at")
@@ -49,13 +50,19 @@ impl Measurement {
         self.window.resets_at.is_none_or(|end| end > t)
     }
     pub fn live(self, t: i64) -> bool {
-        self.unexpired(t) && (-5..=1800).contains(&(t - self.at as i64))
+        self.unexpired(t) && (-5..=Self::MAX_AGE).contains(&(t - self.at as i64))
+    }
+}
+impl std::ops::Deref for Measurement {
+    type Target = QuotaWindow;
+    fn deref(&self) -> &QuotaWindow {
+        &self.window
     }
 }
 struct UsageSample {
-    week: Option<QuotaWindow>,
-    short: Option<QuotaWindow>,
-    models: Vec<(String, QuotaWindow)>,
+    week: Option<Measurement>,
+    short: Option<Measurement>,
+    models: Vec<(String, Measurement)>,
     observed_at: Option<i64>,
     week_at: Option<i64>,
     stale: bool,
@@ -69,7 +76,7 @@ impl UsageSample {
             .filter_map(|m| {
                 let name = m["name"].as_str()?.trim();
                 let reading = Measurement::read(m, &raw["api_at"])?;
-                (!name.is_empty() && reading.live(t)).then(|| (name.to_owned(), reading.window))
+                (!name.is_empty() && reading.live(t)).then(|| (name.to_owned(), reading))
             })
             .collect::<Vec<_>>();
         let [week, short] = ["seven_day", "five_hour"]
@@ -86,8 +93,8 @@ impl UsageSample {
         let visible = |m: &Measurement| stale || m.live(t);
         let week = week.filter(visible);
         Self {
-            week: week.map(|m| m.window),
-            short: short.filter(visible).map(|m| m.window),
+            week,
+            short: short.filter(visible),
             models,
             observed_at: newest.or_else(|| epoch(&raw["at"])),
             week_at: week.map(|m| m.at as i64),
@@ -160,7 +167,41 @@ pub(crate) struct Decision {
     pub trigger_reset: Option<i64>,
     pub alert: String,
 }
+// Window signals describe measured thresholds, independent of which model
+// a particular session can use. Only decide() authorizes a hook response.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Signal {
+    Stop,
+    Handoff,
+    Warn,
+}
+
 impl Policy {
+    fn weekly_handoff(&self, p: f64) -> bool {
+        self.handoff_at.is_some_and(|at| p > 0. && p >= at as f64)
+    }
+    fn short_handoff(&self, p: f64) -> bool {
+        self.handoff_at.is_some() && self.short_at > 0 && p >= self.short_at as f64
+    }
+    fn weekly_warning(&self, p: f64) -> bool {
+        p > 0. && p >= self.warn as f64
+    }
+    fn weekly_stop(&self, p: f64) -> bool {
+        p >= self.stop as f64
+    }
+    fn signal(&self, p: f64, short: bool) -> Option<Signal> {
+        if short {
+            self.short_handoff(p).then_some(Signal::Handoff)
+        } else if self.weekly_stop(p) {
+            Some(Signal::Stop)
+        } else if self.weekly_handoff(p) {
+            Some(Signal::Handoff)
+        } else {
+            (self.warnings && self.weekly_warning(p)).then_some(Signal::Warn)
+        }
+    }
+
     fn decide(
         &self,
         u: &UsageSample,
@@ -183,7 +224,7 @@ impl Policy {
         if let Some(QuotaWindow {
             used_percentage: p,
             resets_at: Some(end),
-        }) = u.week
+        }) = u.week.map(|m| m.window)
         {
             let start = end - 604800;
             let day = ((t - start) / 86400 + 1).clamp(1, 7);
@@ -201,26 +242,23 @@ impl Policy {
         }
         let daily = Trigger::new("daily", epoch(&budget["next_day"]));
         let stale = u.stale;
-        let stop = effective.is_some_and(|n| n >= self.stop as f64);
+        let stop = effective.is_some_and(|p| self.weekly_stop(p));
         let daily_stop = over && self.pace_stop && !stop;
         let active = !stale && self.paused_until.is_none();
         let blocked = active && self.guard && (stop || daily_stop);
         let mut handoffs = Vec::new();
-        if let Some(at) = self.handoff_at.filter(|_| active && !blocked) {
-            if effective.is_some_and(|p| p > 0. && p >= at as f64) {
+        if self.handoff_at.is_some() && active && !blocked {
+            if effective.is_some_and(|p| self.weekly_handoff(p)) {
                 handoffs.push(weekly.clone())
             }
             if daily_due {
                 handoffs.push(daily.clone())
             }
-            if let Some(w) = u
-                .short
-                .filter(|w| self.short_at > 0 && w.used_percentage >= self.short_at as f64)
-            {
+            if let Some(w) = u.short.filter(|w| self.short_handoff(w.used_percentage)) {
                 handoffs.push(Trigger::new("five_hour", w.resets_at))
             }
         }
-        let level = if effective.is_some_and(|p| p > 0. && p >= self.warn as f64) {
+        let level = if effective.is_some_and(|p| self.weekly_warning(p)) {
             Some("warn")
         } else if over {
             Some("pace")
@@ -325,12 +363,46 @@ pub(super) fn evaluate(name: &str, c: &V, raw: &V, t: i64, model: &str) -> (V, D
     } else {
         &decision.alert
     };
-    let models:Vec<_>=sample.models.iter().map(|(name,w)|json!({"name":name,"used_percentage":w.used_percentage,"resets_at":w.resets_at})).collect();
+    let reading = |window: Measurement, short| {
+        let mut value = json!(window.window);
+        value["observed_at"] = json!(window.at);
+        if !sample.stale && policy.paused_until.is_none() {
+            if let Some(signal) = policy.signal(window.used_percentage, short) {
+                value["signal"] = json!(signal);
+            }
+        }
+        value
+    };
+    let models: Vec<_> = sample
+        .models
+        .iter()
+        .map(|(name, w)| {
+            let mut value = reading(*w, false);
+            value["name"] = json!(name);
+            value
+        })
+        .collect();
+    let deadline = sample
+        .week
+        .iter()
+        .chain(sample.short.iter())
+        .chain(sample.models.iter().map(|(_, m)| m))
+        .flat_map(|m| {
+            [
+                m.resets_at,
+                (m.at as i64).checked_add(Measurement::MAX_AGE + 1),
+            ]
+        })
+        .chain([policy.paused_until, epoch(&budget["next_day"])])
+        .flatten()
+        .filter(|end| *end > t)
+        .min();
     let mut result = json!({
+        "valid_until":deadline,
         "product":name,"version":VERSION,"state":state,"handoff_due":!decision.handoffs.is_empty(),
         "handoff_at":policy.handoff_at,
         "five_hour_handoff_at":policy.handoff_at.and_then(|_| (policy.short_at > 0).then_some(policy.short_at)),
-        "week":sample.week,"five_hour":sample.short,"effective":effective,
+        "week":sample.week.map(|w| reading(w,false)),"five_hour":sample.short.map(|w| reading(w,true)),"effective":effective,
         "models":models,"stop":policy.stop,"warn_at":policy.warn,"paused_until":policy.paused_until,
         "notify":c["notify"],"budget":budget,"updated_at":sample.observed_at,"source":raw["source"].as_str(),"forecast":forecast
     });
@@ -341,9 +413,93 @@ pub(super) fn evaluate(name: &str, c: &V, raw: &V, t: i64, model: &str) -> (V, D
     (result, decision)
 }
 
+// Reuse the policy at a clock boundary without refreshing providers, writing
+// history or treating a cached value as a new observation.
+pub fn recheck_snapshot(s: &mut V, t: i64) {
+    fn recheck(pool: &mut V, c: &V, t: i64) {
+        if !epoch(&pool["valid_until"]).is_some_and(|end| end <= t) {
+            return;
+        }
+        let raw = json!({"seven_day":pool["week"],"five_hour":pool["five_hour"],
+            "models":pool["models"],"at":pool["updated_at"],"source":pool["source"],
+            "unavailable":pool["alert"]=="stale"});
+        let (next, _) = evaluate(pool["product"].as_str().unwrap_or_default(), c, &raw, t, "");
+        pool.as_object_mut()
+            .unwrap()
+            .extend(next.as_object().unwrap().clone());
+    }
+    let c = s["settings"].clone();
+    recheck(s, &c, t);
+    if let Some(groups) = s.get_mut("groups").and_then(V::as_array_mut) {
+        for g in groups {
+            recheck(g, &c, t);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_rechecks_independent_clocks_without_refreshing_readings() {
+        let t = 100000;
+        let raw = json!({"at":t,"api_at":t,"seven_day":{"used_percentage":94,"resets_at":t+5},
+            "five_hour":{"used_percentage":97,"observed_at":t-1794},"models":[{"name":"Fable","used_percentage":98,"resets_at":t+6}]});
+        let c = json!({"pause_until":t+2});
+        let mut s = evaluate("claude", &c, &raw, t, "").0;
+        s["settings"] = c;
+        assert_eq!(s["valid_until"], t + 2);
+        recheck_snapshot(&mut s, t + 2);
+        assert_eq!(s["blocked"], true);
+        assert_eq!(s["valid_until"], t + 5);
+        recheck_snapshot(&mut s, t + 5);
+        assert!(s["week"].is_null());
+        assert_eq!(s["blocked"], false);
+        assert_eq!(s["handoffs"][0]["pool"], "five_hour");
+        recheck_snapshot(&mut s, t + 6);
+        assert_eq!(s["models"], json!([]));
+        recheck_snapshot(&mut s, t + 7);
+        assert_eq!(s["state"], "stale");
+        assert!(s["valid_until"].is_null());
+    }
+    #[test]
+    fn window_signals_do_not_change_session_enforcement() {
+        let t = 100000;
+        let raw = json!({"at":t,"api_at":t,"seven_day":{"used_percentage":89.6},
+            "five_hour":{"used_percentage":100},
+            "models":[{"name":"Fable","used_percentage":96},{"name":"Sonnet","used_percentage":81}]});
+        let (s, decision) = evaluate("claude", &json!({}), &raw, t, "");
+        assert!(!decision.blocked);
+        assert_eq!(s["week"]["signal"], "handoff");
+        assert_eq!(s["five_hour"]["signal"], "handoff");
+        assert_eq!(s["models"][0]["signal"], "stop");
+        assert_eq!(s["models"][1]["signal"], "warn");
+        assert!(
+            evaluate("claude", &json!({}), &raw, t, "claude-fable-1")
+                .1
+                .blocked
+        );
+        assert!(
+            !evaluate("claude", &json!({}), &raw, t, "claude-sonnet-4")
+                .1
+                .blocked
+        );
+        for (cfg, now) in [(json!({"pause_until":t+5}), t), (json!({}), t + 1801)] {
+            let (s, d) = evaluate("claude", &cfg, &raw, now, "Fable");
+            assert!(
+                !d.blocked && s["week"]["signal"].is_null() && s["models"][0]["signal"].is_null()
+            );
+        }
+        let (s, _) = evaluate(
+            "claude",
+            &json!({"warnings":false,"handoff":{"enabled":false}}),
+            &raw,
+            t,
+            "",
+        );
+        assert!(s["week"]["signal"].is_null() && s["five_hour"]["signal"].is_null());
+    }
+
     #[test]
     fn only_a_live_week_can_stop_regardless_of_other_clocks() {
         let t = 100000;

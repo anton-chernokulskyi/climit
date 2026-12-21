@@ -1,6 +1,6 @@
 [package]
 name = "climit-desktop"
-version = "1.0.0-beta.4"
+version = "1.0.0-beta.5"
 edition = "2021"
 license = "MIT"
 default-run = "climit-desktop"
@@ -19,7 +19,7 @@ path = "native/desktop.rs"
 required-features = ["desktop"]
 
 [features]
-desktop = ["dep:rfd", "dep:tauri-plugin-updater", "dep:objc2", "dep:objc2-app-kit", "dep:winreg", "dep:tauri", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
+desktop = ["dep:dispatch2", "dep:objc2-foundation", "dep:rfd", "dep:tauri-plugin-updater", "dep:objc2", "dep:objc2-app-kit", "dep:winreg", "dep:tauri", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:tauri-build"]
 
 [dependencies]
 anyhow = "1"
@@ -46,8 +46,10 @@ tauri-build = { version="2", optional=true , features = [] }
 debug = 0
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "0.3", optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSGeometry"], optional = true }
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSAppearance", "NSStatusItem", "NSStatusBarButton", "NSView", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSColor", "NSImage", "objc2-quartz-core"] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSBox", "NSAccessibilityProtocols", "NSPanel", "NSGraphics", "NSTextField", "NSScreen", "NSEvent", "NSAppearance", "NSStatusItem", "NSStatusBarButton", "NSView", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSColor", "NSImage", "objc2-quartz-core"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.56", optional = true }

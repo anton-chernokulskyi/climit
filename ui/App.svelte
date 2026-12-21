@@ -6,8 +6,10 @@
     clients,
     logos,
     when,
-    states,
-    guardEvent,
+    usagePct,
+    guardEvents,
+    guarded,
+    waitingForUsage,
   } from "./view";
   import Icon from "./Icon.svelte";
   import Meters from "./Meters.svelte";
@@ -73,6 +75,8 @@
     feedback = "",
     timer,
     serial = 0;
+  let now = Date.now() / 1000;
+  let countdown = localStorage.resetTime !== "clock";
   let mode = localStorage.mode || "max",
     theme = localStorage.theme || "system",
     welcomed = !!localStorage.welcomed;
@@ -102,14 +106,27 @@
   $: visible = clients.filter((c) => data[c]?.detected || data[c]?.error);
   $: welcome = ready && page === "home" && !visible.length;
   $: current = data[product];
-  const guarded = (s) => s?.installed?.hook === true && s.settings?.enabled;
   $: pauses = visible.filter((id) => guarded(data[id]));
+  $: waiting = pauses.filter((id) => waitingForUsage(data[id]));
   $: pausedId = pauses.find((id) => data[id].paused_until);
-  $: event = page === "home" && ready ? guardEvent(data, visible) : undefined;
+  $: alerts = page === "home" && ready ? guardEvents(data, visible) : [];
+  $: event = alerts[0];
   async function setupGuard(id) {
     await go("profile", id);
-    if (page === "profile" && product === id && data[id]?.settings?.enabled && data[id].installed?.hook === false)
-      await openDialog("integration");
+    if (page === "profile" && product === id && data[id]?.settings && data[id].installed?.hook === false)
+      await openDialog("connect");
+  }
+  async function connectGuard() {
+    const id = product;
+    const source = data.wsl;
+    if (current?.installed?.hook === false && !(await act("hook", true, id))) return;
+    if (data.wsl !== source || product !== id || dialog !== "connect") return;
+    if (current?.installed?.hook !== true || !current.settings) {
+      error = "Could not verify the hook. Check Integrations.";
+      return;
+    }
+    if (!guarded(current) && !(await act("enabled", true, id))) return;
+    if (dialog === "connect" && product === id && guarded(current)) closeDialog();
   }
   $: document.documentElement.dataset.theme = theme;
   function note(text) {
@@ -134,6 +151,7 @@
     try {
       const next = await invoke("snapshot", { history: page === "history" });
       if (seq !== serial) return;
+      now = Date.now() / 1000;
       data = next;
       if (
         automatic &&
@@ -277,10 +295,11 @@
     dialog = kind;
     error = "";
     await tick();
-    root.querySelector(".sheet button:not(:disabled), .sheet select")?.focus();
+    if (kind === "alerts") root.querySelector(".sheet")?.focus();
+    else root.querySelector(".sheet button:not(:disabled), .sheet select")?.focus();
   }
   function closeDialog() {
-    if (installing) return;
+    if (installing || (dialog === "connect" && busy)) return;
     dialog = "";
     error = "";
     tick().then(() => focusBack?.focus());
@@ -309,15 +328,21 @@
           ".sheet button:enabled,.sheet input:enabled,.sheet select:enabled",
         ),
       ];
-      if (document.activeElement === (e.shiftKey ? items[0] : items.at(-1))) {
+      if (document.activeElement === (e.shiftKey ? items[0] : items.at(-1)) ||
+          (e.shiftKey && document.activeElement === root.querySelector(".sheet"))) {
         e.preventDefault();
         (e.shiftKey ? items.at(-1) : items[0])?.focus();
       }
     }
   }
   onMount(() => {
-    window.climitOpen = open;
+    window.climitOpen = (pageId) => {
+      // The panel may reopen on a screen with a different work area.
+      last = 0;
+      return open(pageId).then(resize);
+    };
     window.climitDrop = poll;
+    window.climitRefresh = () => { if (!saving && !document.hidden) poll(); };
     let last = 0;
     const resize = () => {
       const height = Math.ceil(
@@ -326,13 +351,10 @@
           0,
         ),
       );
-      const target = Math.min(
-        554,
-        Math.max(
-          height,
-          (root.querySelector(".sheet")?.scrollHeight || 0) + 30,
-        ),
-      );
+      // Let the monitor work area constrain the overview. Keep long lists compact.
+      const body = page === "home" && !welcome ? height : Math.min(height, 554);
+      const sheet = (root.querySelector(".sheet")?.scrollHeight || 0) + 30;
+      const target = Math.max(body, Math.min(sheet, 554));
       if (target !== last) {
         last = target;
         invoke("fit", { height: target }).catch((e) => (error = String(e)));
@@ -463,7 +485,7 @@
             {:else if !ready && !visible.length}<div class="group">
                 <div class="readings"><Meters sample={{}} /></div>
               </div>
-            {:else}<Overview {data} {visible} {go} {busy} {act} />{/if}
+            {:else}<Overview {data} {now} {countdown} {visible} {go} {busy} {act} />{/if}
           {:else if page === "history"}<History {data} {visible} bind:product />
           {:else if page === "handoffs"}<Handoffs
               bind:this={handoffs}
@@ -478,6 +500,8 @@
             <Prompt bind:this={editor} wsl={data.wsl ?? null} {note}
               bind:dirty={promptDirty} bind:working={promptBusy} bind:resettable />
           {:else if page === "details"}<Details
+              {now}
+              {countdown}
               s={current}
               {product}
               {go}
@@ -485,6 +509,12 @@
               {act}
             />
           {:else}<Settings
+              connect={() => openDialog("connect")}
+              {countdown}
+              setCountdown={(on) => {
+                countdown = on;
+                localStorage.resetTime = on ? "countdown" : "clock";
+              }}
               draft={drafts[product]}
               s={current}
               {product}
@@ -515,8 +545,10 @@
     {#if event}
       <div class="between guard-event" class:stop={event.state === "stop" || event.state === "pacestop"}
         class:warn={event.state === "warn"} class:handoff={event.state === "handoff"}>
-        <span role="status">{names[event.id]} · {states[event.state]}</span>
-        {#if event.state === "handoff"}
+        <span class="truncate" role="status">{names[event.id]} · {event.source} · {event.label}</span>
+        {#if alerts.length > 1}
+          <button data-alerts on:click={() => openDialog("alerts")}>{alerts.length} alerts</button>
+        {:else if event.state === "handoff" && event.active}
           <button on:click={() => go("handoffs", event.id)}>Handoffs</button>
         {:else}
           <button on:click={() => go("details", event.id)}>Details</button>
@@ -578,14 +610,22 @@
       </span>
       <button disabled={busy} title={"Resume " + names[pausedId]} on:click={() => act("pause_until", 0, pausedId)}>Resume</button>
     {:else if pauses.length}
+      {#if waiting.length}
+        <span class="waiting" title={waiting.map((id) => names[id]).join(", ")}>
+          {waiting.length === pauses.length ? "Guard awaiting data" : "Guard active · " + (pauses.length - waiting.length) + "/" + visible.length}
+        </span>
+      {:else}
       <span title={pauses.map((id) => names[id]).join(", ")}>
         Guard active{pauses.length < visible.length ? " · " + pauses.length + "/" + visible.length : ""}
       </span>
+      {/if}
       <button disabled={busy} on:click={() => openDialog("pause")}>
         <Icon name="pause" size={14} />Pause guard
       </button>
     {:else}
-      <span>Monitoring only</span>
+      <span>{visible.some((id) => data[id]?.installed?.hook == null || !data[id]?.settings)
+        ? "Check guard status"
+        : visible.some((id) => data[id].installed.hook) ? "Blocking off" : "Monitoring only"}</span>
       <button disabled={busy} on:click={() => openDialog("enable")}>Enable guard</button>
     {/if}
   </footer>
@@ -598,9 +638,10 @@
     ></button>
     <div
       class="sheet enter"
+      tabindex="-1"
       role="dialog"
       aria-modal="true"
-      aria-label={dialog}
+      aria-label={dialog === "alerts" ? "Usage alerts" : dialog}
     >
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if dialog === "update" && available}
@@ -620,7 +661,7 @@
         <button class="primary" on:click={() => { closeDialog(); editor.save(true); }}>Reset to default</button>
       {:else if dialog === "enable"}
         <h3>Enable guard</h3>
-        <p>Choose a provider to review its guard and hook settings.</p>
+        <p>Choose a provider to set up Usage Guard.</p>
         {#each visible as id}
           <button class="link" on:click={() => setupGuard(id)}>
             <img class={id} src={logos[id]} alt="" />{names[id]}<Icon name="right" />
@@ -658,6 +699,30 @@
               Resume
             </button>{/if}
         {:else}<p>No active guards to pause.</p>{/if}
+      {:else if dialog === "alerts"}
+        <h3>Usage alerts</h3>
+        {#each alerts as alert}
+          <button class="alert-link" on:click={() => go("details", alert.id)}>
+            <img class={alert.id} src={logos[alert.id]} alt="" />
+            <span>
+              {names[alert.id]}{alert.pool ? " · " + alert.pool : ""}
+              <small class={"signal " + alert.state}>{alert.source} · {alert.label}</small>
+            </span>
+            <b>{usagePct(alert.value)}</b><Icon name="right" />
+          </button>
+        {:else}<p>No current alerts.</p>{/each}
+        {#if alerts.some((a) => a.active && a.state === "handoff")}
+          <button class="link blue" on:click={() => go("handoffs", alerts.find((a) => a.active && a.state === "handoff").id)}>Open Handoffs</button>
+        {/if}
+      {:else if dialog === "connect"}
+        <h3>Enable Usage Guard?</h3>
+        <p>Climit will install a hook in {names[product]} to block new tool calls at your stop threshold. Work in progress may continue.</p>
+        {#if current?.settings?.handoff?.enabled !== false}
+          <p>Automatic handoff can save project details and changed filenames locally.</p>
+        {/if}
+        <p>Restart {names[product]} after setup.{product === "codex" ? " Trust the hook in /hooks." : ""}</p>
+        <button class="primary" disabled={busy || current?.installed?.hook == null || !current?.settings}
+          on:click={connectGuard}>{busy ? "Enabling…" : "Enable guard"}</button>
       {:else if dialog === "integration"}
         <Settings
           s={current}
@@ -686,10 +751,10 @@
           Reset to defaults
         </button>
       {/if}
-      <button class="blue" disabled={installing} on:click={closeDialog}>
+      <button class="blue" disabled={installing || (busy && dialog === "connect")} on:click={closeDialog}>
         {dialog === "update"
           ? "Later"
-          : dialog === "integration"
+          : dialog === "integration" || dialog === "alerts"
             ? "Done"
             : "Cancel"}
       </button>

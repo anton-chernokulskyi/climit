@@ -33,6 +33,14 @@ fn query() -> Result<V> {
         .context("agy usage failed. Check agy login and network")?;
     Ok(serde_json::from_slice(&bytes)?)
 }
+// Normalize before display truncation so 0.34 remaining yields exactly 66% used.
+fn used_percentage(bucket: &V) -> Option<f64> {
+    bucket["remaining_fraction"]
+        .as_f64()
+        .filter(|f| (0.0..=1.0).contains(f))
+        .map(|f| ((1. - f) * 100_000_000.).round() / 1_000_000.)
+}
+
 fn parse(input: &V, t: i64) -> Result<V> {
     ensure!(input["status"] == "SUCCESS", "agy usage failed");
     let raw = input["command"]["data"]["groups"]
@@ -63,10 +71,7 @@ fn parse(input: &V, t: i64) -> Result<V> {
                 });
             let mut bucket = json!({"id":id,"window":b["window"],"resets_at":reset,"remaining_amount":b["remaining_amount"],"disabled":b["disabled"]==true});
             if b["disabled"] != true {
-                if let Some(f) = b["remaining_fraction"]
-                    .as_f64()
-                    .filter(|x| (0.0..=1.0).contains(x))
-                {
+                if let Some(pct) = used_percentage(b) {
                     let suffix = if window == "seven_day" {
                         "-weekly"
                     } else {
@@ -80,7 +85,6 @@ fn parse(input: &V, t: i64) -> Result<V> {
                         ambiguous = true;
                     }
                     ambiguous |= !group[window].is_null();
-                    let pct = ((1. - f) * 100_000_000.).round() / 1_000_000.;
                     group[window] = json!({"used_percentage":pct,"resets_at":reset});
                     bucket["used_percentage"] = json!(pct);
                 }
@@ -233,11 +237,8 @@ impl Profile {
                 if b["disabled"] == true {
                     continue;
                 }
-                if let Some(f) = b["remaining_fraction"]
-                    .as_f64()
-                    .filter(|x| (0.0..=1.).contains(x))
-                {
-                    parts.push(format!("{id} {:.1}%", (1. - f) * 100.))
+                if let Some(pct) = used_percentage(b) {
+                    parts.push(format!("{id} {}", usage_percent(pct)))
                 } else if let Some(n) = b["remaining_amount"].as_u64() {
                     parts.push(format!("{id} {n} left"))
                 }
@@ -257,7 +258,7 @@ impl Profile {
             }
             for (label, k) in [("week", "week"), ("5h", "five_hour")] {
                 if let Some(v) = s[k]["used_percentage"].as_f64() {
-                    parts.push(format!("{label} {v:.1}%"))
+                    parts.push(format!("{label} {}", usage_percent(v)))
                 }
             }
         }

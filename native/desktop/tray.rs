@@ -11,7 +11,64 @@ pub(super) struct Reading {
 }
 
 fn label(p: Option<f64>) -> String {
-    p.map(|x| format!("{x:.0}%")).unwrap_or("—".into())
+    p.map(climit::usage_percent).unwrap_or("—".into())
+}
+
+fn windows(s: &V) -> impl Iterator<Item = (&str, &V)> {
+    [("Weekly", &s["week"]), ("5h", &s["five_hour"])]
+        .into_iter()
+        .chain(
+            s["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| (m["name"].as_str().unwrap_or("Model"), m)),
+        )
+}
+
+fn severity(signal: &V) -> u8 {
+    match signal.as_str() {
+        Some("stop" | "pacestop") => 2,
+        Some("warn" | "pace" | "handoff") => 1,
+        _ => 0,
+    }
+}
+
+// Notify on new window transitions, even if another window remains at its limit.
+pub(super) fn notification(s: &V, old: &V) -> Option<String> {
+    if s["state"] == "paused" || s["alert"] == "stale" {
+        return None;
+    }
+    let mut changes = vec![];
+    for (name, w) in windows(s) {
+        let signal = &w["signal"];
+        if signal.is_null() || windows(old).any(|(n, prev)| n == name && prev["signal"] == *signal)
+        {
+            continue;
+        }
+        let message = match signal.as_str() {
+            Some("stop") => "Stop threshold reached",
+            Some("handoff") => "Handoff threshold reached",
+            Some("warn") => "Near limit",
+            _ => continue,
+        };
+        changes.push(format!("{} · {message}", clean(name)));
+    }
+    if s["alert"] != old["alert"] {
+        match s["alert"].as_str() {
+            Some("pace") => changes.push("Usage is ahead of your weekly pace".into()),
+            Some("pacestop") => changes.push("Usage pacing threshold reached".into()),
+            Some("handoff") if s["trigger"] == "daily" => {
+                changes.push("Daily handoff threshold reached".into())
+            }
+            _ => (),
+        }
+    }
+    (!changes.is_empty()).then(|| changes.join("\n"))
+}
+
+fn clean(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(28).collect()
 }
 
 // The most used window is independent of the most urgent policy decision.
@@ -26,8 +83,10 @@ pub(super) fn reading(data: &V, mode: &str) -> Reading {
             continue;
         }
         let mut peak = None;
-        let mut source = String::new();
+        let mut lines = vec![];
         let mut level = 0;
+        let hooked = product["installed"]["hook"] == true;
+        let active = hooked && product["settings"]["enabled"] == true;
         let pools = product["groups"]
             .as_array()
             .map(Vec::as_slice)
@@ -36,45 +95,64 @@ pub(super) fn reading(data: &V, mode: &str) -> Reading {
             if s["alert"] == "stale" || s["state"] == "stale" {
                 continue;
             }
-            level = level.max(match s["state"].as_str() {
-                Some("stop" | "pacestop") => 2,
-                Some("warn" | "pace" | "handoff") => 1,
-                _ => 0,
-            });
-            let mut add = |window: &V, kind: &str| {
+            level = level.max(severity(&s["state"]));
+            let mut parts = vec![];
+            for (kind, window) in windows(s) {
                 if let Some(p) = window["used_percentage"]
                     .as_f64()
                     .filter(|v| (0.0..=100.).contains(v))
                 {
                     if peak.is_none_or(|old| p > old) {
                         peak = Some(p);
-                        source = match s["name"].as_str() {
-                            Some(n) => format!("{n} {kind}"),
-                            None => kind.into(),
-                        };
                     }
+                    level = level.max(severity(&window["signal"]));
+                    let pool = match kind {
+                        "Weekly" => "weekly",
+                        "5h" => "five_hour",
+                        model => model,
+                    };
+                    let due = hooked
+                        && s["blocked"] != true
+                        && s["handoffs"]
+                            .as_array()
+                            .is_some_and(|items| items.iter().any(|h| h["pool"] == pool));
+                    let status = match window["signal"].as_str() {
+                        Some("stop") if active => " (stop)",
+                        Some("stop") if due => " (stop threshold, handoff)",
+                        Some("stop") => " (stop threshold)",
+                        Some("handoff") if due => " (handoff)",
+                        Some("handoff") => " (handoff threshold)",
+                        Some("warn") => " (near limit)",
+                        _ => "",
+                    };
+                    parts.push(format!("{} {}{status}", clean(kind), label(Some(p))));
                 }
-            };
-            add(&s["week"], "week");
-            add(&s["five_hour"], "5h");
-            for m in s["models"].as_array().into_iter().flatten() {
-                add(m, m["name"].as_str().unwrap_or("model"))
+            }
+            if !parts.is_empty() {
+                match s["state"].as_str() {
+                    Some("paused") => parts.push("paused".into()),
+                    Some("pace") => parts.push("ahead of pace".into()),
+                    Some("pacestop") if active => parts.push("pacing stop".into()),
+                    Some("pacestop") => parts.push("pace threshold".into()),
+                    _ => (),
+                }
+                let pool = match s["id"].as_str() {
+                    Some("gemini") => "Gemini".into(),
+                    Some("3p") => "Claude / GPT".into(),
+                    _ => s["name"].as_str().map(clean).unwrap_or_default(),
+                };
+                if !pool.is_empty() {
+                    parts.insert(0, pool);
+                }
+                lines.push(parts.join(" · "));
             }
         }
-        let status = match level {
-            2 => " · stop",
-            1 => " · alert",
-            _ => "",
-        };
         let text = label(peak);
-        tips.push(
-            format!(
-                "{display} {text}{status} {}",
-                source.chars().take(28).collect::<String>()
-            )
-            .trim()
-            .to_owned(),
-        );
+        if lines.is_empty() {
+            tips.push(format!("{display} —"));
+        } else {
+            tips.push(format!("{display}   {}", lines.join("\n    ")));
+        }
         labels.push(text);
         res.level = res.level.max(level);
         if peak > res.percent {
@@ -92,6 +170,29 @@ pub(super) fn reading(data: &V, mode: &str) -> Reading {
             name.chars().take(32).collect::<String>(),
             res.tooltip
         );
+    }
+    // Windows reserves 128 UTF-16 units including the terminating NUL.
+    if cfg!(windows) && res.tooltip.encode_utf16().count() > 127 {
+        res.tooltip = res
+            .tooltip
+            .replace("Weekly ", "W ")
+            .replace(" · ", " ")
+            .replace(" (stop threshold)", " [limit]")
+            .replace(" (handoff threshold)", " [handoff limit]")
+            .replace(" (near limit)", " [warn]")
+            .replace("   ", " ");
+    }
+    if cfg!(windows) && res.tooltip.encode_utf16().count() > 127 {
+        let mut units = 0;
+        res.tooltip = res
+            .tooltip
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= 126
+            })
+            .collect();
+        res.tooltip.push('…');
     }
     res.title = match mode {
         "icon" => String::new(),
@@ -143,10 +244,12 @@ pub(super) fn apply(tray: &TrayIcon, r: Reading) {
     }
     // Tauri passes the bitmap to AppKit at 1x. Keep the 2x raster at 18 points.
     #[cfg(target_os = "macos")]
-    let _ = tray.with_inner_tray_icon(|inner| {
+    let _ = tray.with_inner_tray_icon(move |inner| {
+        use objc2_app_kit::NSAccessibility;
         let button = inner
             .ns_status_item()?
             .button(objc2::MainThreadMarker::new()?)?;
+        button.setAccessibilityLabel(Some(&objc2_foundation::NSString::from_str(&r.tooltip)));
         let image = button.image()?;
         let mut size = image.size();
         size.width = 18.;
@@ -154,6 +257,7 @@ pub(super) fn apply(tray: &TrayIcon, r: Reading) {
         image.setSize(size);
         Some(())
     });
+    #[cfg(not(target_os = "macos"))]
     let _ = tray.set_tooltip(Some(&r.tooltip));
     #[cfg(target_os = "macos")]
     let _ = tray.set_title(Some(r.title));
@@ -211,6 +315,34 @@ pub(super) fn icon(used: Option<f64>, level: u8, dark: bool) -> Image<'static> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn model_signals_include_the_source_without_rounding_up() {
+        let old = json!({"week":{"used_percentage":89.6,"signal":"handoff"},"state":"handoff"});
+        let mut s = old.clone();
+        s["detected"] = json!(true);
+        s["models"] = json!([{"name":"Fable","used_percentage":99.99,"signal":"stop"}]);
+        let r = reading(&json!({"claude":s}), "max");
+        assert_eq!((r.level, r.title.as_str()), (2, "99.9%"));
+        assert!(r
+            .tooltip
+            .contains("Weekly 89.6% (handoff threshold) · Fable 99.9% (stop threshold)"));
+        assert_eq!(
+            notification(&s, &old).as_deref(),
+            Some("Fable · Stop threshold reached")
+        );
+        assert_eq!(notification(&s, &s), None);
+    }
+    #[test]
+    fn handoff_tooltip_follows_hook_decisions() {
+        let mut data = json!({"claude":{"detected":true,"installed":{"hook":true},"settings":{"enabled":true},"blocked":true,"handoffs":[],"five_hour":{"used_percentage":97,"signal":"handoff"}}});
+        assert!(reading(&data, "max")
+            .tooltip
+            .contains("(handoff threshold)"));
+        data["claude"]["blocked"] = json!(false);
+        data["claude"]["settings"]["enabled"] = json!(false);
+        data["claude"]["handoffs"] = json!([{"pool":"five_hour"}]);
+        assert!(reading(&data, "max").tooltip.contains("(handoff)"));
+    }
     #[test]
     fn compares_every_live_window_without_inventing_a_stop() {
         let mut v = json!({"claude":{"detected":true,"week":{"used_percentage":55},"five_hour":{"used_percentage":92},"state":"handoff"},"codex":{"detected":true,"week":{"used_percentage":99},"alert":"stale","state":"paused"}});

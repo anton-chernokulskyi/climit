@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 1.0.0-beta.5
+
+Beta 5 adds model limits for Claude Code, including Fable, and a single view of simultaneous alerts. The guard now explains when it is waiting for fresh usage data.
+
+Install this beta manually. On macOS, quit Climit and replace the app in Applications using the universal DMG. On Windows, run the x64 installer. If you use WSL 2, update the Linux CLI in your selected distribution to the same version. Keep the same installation path and profile to retain your integrations, settings, history and handoffs.
+
+### Added
+
+- Open the alert count to review simultaneous limits across providers, quota pools and models. Select an alert for provider details.
+- Reset times default to a countdown. Select Date & time in Settings for local reset times.
+- The Claude Code overview shows a separate usage bar, percentage and reset time for each reported weekly model limit, including Fable.
+
+### Changed
+
+- Usage percentages and alerts identify the affected window. The tray tooltip includes weekly, five-hour and model usage. Claude hook denials name the model when a model quota triggers a stop.
+- The overview grows to fit model limits and alerts up to the available screen height. Footer controls have more space below them.
+- Hovering over a provider highlights the full width of its row. Labels and usage bars stay aligned with the header.
+
+### Fixed
+
+- Changing the weekly handoff threshold keeps daily pacing alerts in sync with the hook.
+- The Antigravity status line now shows the same usage as the guard at whole percentages, including 66% when 34% remains.
+- A model can now raise its own desktop alert while the shared weekly quota is below the warning threshold. Monitoring labels describe thresholds without implying that a hook will run.
+- The panel, tray, CLI and Antigravity status line keep fractional usage below the next whole-percent threshold. For example, 89.999% displays as 89.9%.
+- Usage Guard shows when it is waiting for fresh readings. The desktop rechecks limits locally when a reading expires, a quota resets or a pause ends.
+- Handoff shortcuts follow hook decisions. A hard stop takes priority over a simultaneous handoff, and automatic handoffs remain available with blocking off.
+- Claude ignores a model limit with a malformed reset date while keeping valid limits for other models.
+- Usage Guard stays off until the provider hook is installed and blocking is enabled. The switch shows its status and asks before installing a hook. Turning off blocking keeps the hook and thresholds in place.
+- The macOS menu bar tooltip hides immediately when you move the pointer away or click the icon.
+
 ## 1.0.0-beta.4
 
 Install Beta 4 manually. On macOS, quit Climit and replace the app in Applications from the universal DMG. On Windows, run the x64 setup EXE. For WSL 2, also update the Linux CLI in your selected distribution. Live WSL testing is pending. Keep the same profile to retain your settings, history and handoffs.

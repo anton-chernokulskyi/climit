@@ -227,19 +227,7 @@ fn show_with_parent(s: &Value, parent_error: &Value) {
         }
         return;
     }
-    let pct = |v: &Value| {
-        v.as_f64()
-            .map(|p| {
-                if p > 0. && p < 0.01 {
-                    "<0.01%".into()
-                } else if p.fract() == 0. {
-                    format!("{p:.0}%")
-                } else {
-                    format!("{p:.2}%")
-                }
-            })
-            .unwrap_or("—".into())
-    };
+    let pct = |v: &Value| v.as_f64().map(usage_percent).unwrap_or("—".into());
     let mut parts = vec![
         s["name"]
             .as_str()

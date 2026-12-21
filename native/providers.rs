@@ -36,7 +36,11 @@ pub fn api_usage(v: &V, t: i64) -> Result<V> {
     let mut models = vec![];
     for m in v["limits"].as_array().into_iter().flatten() {
         let name = &m["scope"]["model"]["display_name"];
-        if m["kind"] == "weekly_scoped" && name.is_string() && m["percent"].is_number() {
+        if m["kind"] == "weekly_scoped"
+            && name.is_string()
+            && m["percent"].is_number()
+            && (m["resets_at"].is_null() || timestamp(&m["resets_at"]).is_some())
+        {
             models.push(json!({"name":name,"used_percentage":m["percent"],"resets_at":timestamp(&m["resets_at"])}))
         }
     }

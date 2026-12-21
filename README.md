@@ -2,14 +2,16 @@
 
 Track **Claude Code, Codex and Google Antigravity** usage from the macOS menu bar, Windows tray or CLI. Check reset times, set limits and ask your agent for a Markdown handoff before a stop.
 
-**[Download Beta 4](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.4)** · [Installation](#install-and-update) · [CLI](#cli) · [Windows with WSL 2](#windows-tray-with-wsl-2) · [Changelog](CHANGELOG.md)
+**[Downloads](https://github.com/anton-chernokulskyi/climit/releases)** · [Installation](#install-and-update) · [CLI](#cli) · [Windows with WSL 2](#windows-tray-with-wsl-2) · [Changelog](CHANGELOG.md)
 
 ## See how much room you have left
+
+**Beta 5** shows Claude Code model limits, including Fable, alongside shared weekly and five-hour usage. Open the alert count to see which providers and models reached a threshold. The screenshots use sample data.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/usage-dark.png">
-    <img src="docs/screenshots/usage-light.png" width="320" alt="Usage across three providers, with a weekly-only Codex plan and guards active for two providers">
+    <img src="docs/screenshots/usage-light.png" width="320" alt="Fable at 96%, Codex at 89.6% and four simultaneous alerts across three providers">
   </picture>
   &ensp;
   <picture>
@@ -18,9 +20,10 @@ Track **Claude Code, Codex and Google Antigravity** usage from the macOS menu ba
   </picture>
 </p>
 
-- **Compare usage at a glance.** The bars show usage and your thresholds. Hover for exact percentages. The footer shows how many providers have an active guard.
+- **Compare usage at a glance.** Each bar shows one quota, including weekly model limits when Claude reports them. Hover over the bar for the measured percentage and thresholds. Select the alert count to see all affected providers and windows.
 - **Set your own cutoffs.** Select a provider → **Weekly guard**. Drag Warning, Handoff and Stop independently. New profiles start at **80%**, **85%** and **90%**. The screenshots show custom settings and sample data.
-- **Start with monitoring alone.** Install a hook for each provider where you want warnings, handoff requests or blocking. Hooks keep working when you close the app. A stop applies at the next supported hook and work already underway may continue.
+- **Start with monitoring alone.** Select a provider → **Weekly guard** → **Usage guard** to enable blocking. Confirm the hook installation and restart the client. Turning off blocking keeps the hook installed. Warnings and automatic handoffs have separate controls. Hooks keep working when you close the app. A stop applies at the next supported hook and work already underway may continue.
+- **Keep warnings and stops without automatic handoffs.** In **Weekly guard → Alerts & handoff**, turn off **Automatic handoff**. You can still save a handoff manually.
 
 ## Pick up where an agent left off
 
@@ -53,7 +56,7 @@ Climit works with your existing agent or orchestrator. It stores handoffs locall
 
 ## Install and update
 
-**[Download Climit 1.0.0 Beta 4](https://github.com/anton-chernokulskyi/climit/releases/tag/v1.0.0-beta.4)** from GitHub Releases. Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
+For **Climit 1.0.0 Beta 5**, look for `v1.0.0-beta.5` on [GitHub Releases](https://github.com/anton-chernokulskyi/climit/releases). Choose the universal DMG on macOS, the x64 setup EXE on Windows or the CLI archive matching your system. Verify the download as described below. If you used the shell preview, follow the [migration guide](docs/migration.md).
 
 Install beta updates manually. On macOS, quit Climit before replacing the app. On Windows, run the new installer. If you use WSL 2, update the Linux CLI to match. Homebrew, the standalone installer and desktop update checks follow stable releases only. See the [beta checklist](docs/beta.md).
 
@@ -85,7 +88,7 @@ Use `sh install-cli.sh --upgrade` for a managed binary. After removing any hooks
 
 ```sh
 openssl dgst -sha256 -verify release/checksums.pem -signature SHA256SUMS.sig SHA256SUMS
-openssl dgst -sha256 Climit-1.0.0-beta.4-macOS-universal.dmg
+openssl dgst -sha256 Climit-1.0.0-beta.5-macOS-universal.dmg
 ```
 
 See [changes](CHANGELOG.md), [contributing](CONTRIBUTING.md) and [publishing](docs/releases.md).
@@ -106,9 +109,9 @@ On macOS and Linux, `sh install.sh` in a checkout installs the standalone CLI to
 
 ## Windows tray with WSL 2
 
-**Preview in Beta 4.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
+**Preview in Beta 5.** Install the Windows x64 setup EXE and download the Linux CLI archive from the same release. The bridge has been tested with simulated distributions. Live WSL testing is pending.
 
-1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports Beta 4.
+1. Inside the distribution where your clients run, run `uname -m` as the default Linux user. Choose `linux-x64` for `x86_64` or `linux-arm64` for `aarch64`. Verify and extract the archive, then install the executable with `install -Dm755 climit ~/.local/bin/climit`. Confirm `~/.local/bin/climit version` reports `climit 1.0.0-beta.5`.
 2. In the Windows tray app, open **Settings → Environment → Find WSL distributions**. Select a trusted distribution. Climit checks the Linux CLI before saving the choice.
 3. Check the distribution name in the panel header. Usage, history, guard settings, integrations and handoffs now use that Linux profile. Enable hooks separately if desired. Theme, startup and app updates stay on Windows.
 
@@ -137,7 +140,18 @@ Before moving or deleting the app, remove its integrations from Settings and dis
 
 Overview shows the windows reported by each provider or pool. A weekly-only plan has one rail. An unused five-hour window shows a dash instead of a reset time. A missing window is omitted. A valid cached reading may remain visible during a partial update.
 
-The C fills with the highest fresh usage percentage across weekly, five-hour and available model quotas. For example, 55% weekly and 92% over five hours fills the C to 92%. Hover for the source. The horizontal line turns amber for a warning or handoff and red for a stop. The highest percentage and the most urgent guard decision can come from different windows. Only installed hooks can block new tool calls. Work already running may continue.
+**Settings → Reset times** switches between the default countdown and the local date and time. Hover over a reset value for the exact date and time. The overview grows to fit alerts up to the available screen height.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/alerts-dark.png">
+  <img src="docs/screenshots/alerts-light.png" width="320" alt="Usage alerts showing a Fable stop, a five-hour handoff, a Codex threshold and a Gemini warning">
+</picture>
+
+**Reading alerts.** Amber marks warnings, purple marks handoff thresholds and red marks stop thresholds. In monitoring mode, **Handoff threshold** and **Stop threshold** describe usage alone. With a configured guard, **Fable · Stop** applies to matching Fable calls. Other models still follow their own limits and shared quotas. **Handoff due** means an installed hook can request a handoff for that window. A hard stop takes priority, so a simultaneous five-hour limit shows **Handoff threshold**. Turning off blocking leaves automatic handoffs available. Check Handoffs to see whether a summary was saved.
+
+**Guard awaiting data** means blocking is enabled and the hook is installed, but Climit needs fresh weekly or model usage to enforce a stop. The switch stays on. Climit rechecks cached readings locally when a quota resets, a reading expires or a pause ends. The panel, tray and CLI truncate usage to one decimal place so 89.999% displays as 89.9% below a 90% stop.
+
+The C fills with the highest fresh usage percentage across weekly, five-hour and available model quotas. For example, 55% weekly and 92% over five hours fills the C to 92%. Hover for weekly, five-hour and model readings. Windows shortens long tray tips. The horizontal line turns amber for a warning or handoff and red for a stop. The highest percentage and the most urgent guard decision can come from different windows. Only installed hooks can block new tool calls. Work already running may continue.
 
 Choose a provider in Settings to limit the indicator to that client. The panel follows the system theme unless you select Light or Dark. On macOS, Remaining changes the number beside the icon. The C always represents usage.
 

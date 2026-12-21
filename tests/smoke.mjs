@@ -33,6 +33,7 @@ try {
   }
   const cache = join(env.CLAUDE_CONFIG_DIR, "usage-guard");
   mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache,"config.json"), JSON.stringify({notify:false}));
   const agy=join(env.CLIMIT_GEMINI_HOME,"climit");
   mkdirSync(agy,{recursive:true});
   writeFileSync(join(agy,"refresh.json"),JSON.stringify({checked:t}));
@@ -104,6 +105,14 @@ try {
   run("codex","uninstall","hook");
   assert.deepEqual(JSON.parse(readFileSync(hooks)),foreign);
   for (const [damaged, unavailable, guarded] of [[null, false], [null, true], [null, false, true], ["{", false], ['{"hooks":42}', false]]) {
+    const claudeUsage = join(env.CLAUDE_CONFIG_DIR, "usage.json");
+    const sample = JSON.parse(readFileSync(claudeUsage));
+    sample.models = damaged ? [] : [
+      { name: "Fable", used_percentage: 81, resets_at: t + 160000 },
+      { name: "Long model display name", used_percentage: 0, resets_at: t + 190000 },
+    ];
+    if (!damaged && !unavailable) sample.models.push({ name: "Opus", used_percentage: 89.6, resets_at: t + 200000 });
+    writeFileSync(claudeUsage, JSON.stringify(sample));
     writeFileSync(join(cache, "refresh.json"), JSON.stringify(unavailable ? {retry:t+600} : {checked:t}));
     writeFileSync(join(agy, "refresh.json"), JSON.stringify({
       checked: t, error: unavailable ? "Fixture unavailable" : undefined,
